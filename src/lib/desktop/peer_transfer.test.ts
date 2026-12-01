@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocalPeer } from './peer'
+import { LocalPeer, localPeerOwnerScope } from './peer'
 import { LocalReplica } from './replica'
 import { loadSessions, saveSessions } from '../storage'
 
@@ -8,7 +8,7 @@ const rtcConnections: { ondatachannel: ((event: RTCDataChannelEvent) => void) | 
 const connections: LocalPeer[] = []
 const fixture = () => {
   saveSessions(Array.from({ length: 100 }, (_, i) => ({ id: `quoted-${i}`, date: '2026-11-04T12:00:00Z', minutes: 1, task: '"'.repeat(200) })))
-  const data = JSON.stringify(new LocalReplica().capture())
+  const data = JSON.stringify({ app: 'focus-flow', owner: localPeerOwnerScope(), document: new LocalReplica().capture() })
   localStorage.clear()
   return data
 }
@@ -60,9 +60,9 @@ describe('peer transfer boundaries', () => {
     expect(loadSessions().every(s => s.task === '"'.repeat(200))).toBe(true)
   })
   it('ignores an already queued message callback after disconnect', async () => {
-    const remote = JSON.parse(fixture())
-    const first = Object.entries(remote.records).slice(0, 1)
-    remote.records = Object.fromEntries(first)
+    const remote = JSON.parse(fixture()) as { document: { records: Record<string, unknown> } }
+    const first = Object.entries(remote.document.records).slice(0, 1)
+    remote.document.records = Object.fromEntries(first)
     const data = JSON.stringify(remote)
     const { peer, channel } = await open()
     const queued = channel.onmessage!
