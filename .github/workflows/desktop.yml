@@ -118,9 +118,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FOCUS_FLOW_ARTIFACT_RUN: ${{ inputs.artifact_run_id }}
         run: |
-          artifact_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FOCUS_FLOW_ARTIFACT_RUN" --jq '.head_sha')
+          set -euo pipefail
+          case "$FOCUS_FLOW_ARTIFACT_RUN" in ''|*[!0-9]*) echo "Artifact run id must be numeric"; exit 1 ;; esac
+          run_api="repos/$GITHUB_REPOSITORY/actions/runs/$FOCUS_FLOW_ARTIFACT_RUN"
+          artifact_sha=$(gh api "$run_api" --jq '.head_sha')
+          artifact_path=$(gh api "$run_api" --jq '.path')
+          artifact_branch=$(gh api "$run_api" --jq '.head_branch')
+          artifact_status=$(gh api "$run_api" --jq '.status')
+          artifact_conclusion=$(gh api "$run_api" --jq '.conclusion')
+          artifact_event=$(gh api "$run_api" --jq '.event')
+          # Only this workflow, finished successfully, may supply an installer.
+          [ "$artifact_path" = ".github/workflows/desktop.yml" ] || { echo "Reused run came from $artifact_path"; exit 1; }
+          [ "$artifact_status" = "completed" ] || { echo "Reused run is $artifact_status"; exit 1; }
+          [ "$artifact_conclusion" = "success" ] || { echo "Reused run concluded $artifact_conclusion"; exit 1; }
+          case "$artifact_event" in workflow_dispatch|push) ;; *) echo "Reused run was triggered by $artifact_event"; exit 1 ;; esac
+          # ... and only a build of a protected release branch may.
+          case "$artifact_branch" in main|codex/v3.0-release) ;; *) echo "Reused run was built from $artifact_branch"; exit 1 ;; esac
+          git fetch --no-tags origin main || true
+          git fetch --no-tags origin codex/v3.0-release || true
           git cat-file -e "$artifact_sha^{commit}"
-          git diff --exit-code "$artifact_sha" HEAD -- package.json package-lock.json .node-version vite.config.ts tsconfig.json index.html public src src-tauri
+          git merge-base --is-ancestor "$artifact_sha" origin/main || git merge-base --is-ancestor "$artifact_sha" origin/codex/v3.0-release || { echo "Reused run commit is not on a release branch"; exit 1; }
+          git diff --exit-code "$artifact_sha" HEAD -- package.json package-lock.json .node-version vite.config.ts tsconfig.json index.html public src src-tauri scripts .github
           echo "FOCUS_FLOW_ARTIFACT_SHA=$artifact_sha" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
