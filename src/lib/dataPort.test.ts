@@ -227,6 +227,30 @@ describe('dataPort - importData Schema v2 Restore', () => {
     expect(await soundBlobs.get(importedSound.id)?.blob.text()).toBe('rain-audio-bytes')
   })
 
+  it('keeps the title mask enabled when the backup asks for it on a fresh device', async () => {
+    saveInterface({ reduceMotion: false, showGreeting: true, maskTaskTitlesInCloud: false })
+    const backup = {
+      app: 'focus-flow',
+      version: 2,
+      exportedAt: '2026-09-16T12:00:00.000Z',
+      data: {
+        settings: { focus: 25, short: 5, long: 15, rounds: 4, autoStart: false },
+        stats: { today: 0, week: 0, streak: 0, minutes: 0, history: {} },
+        sessions: [],
+        presets: [],
+        sounds: [],
+        lang: 'en',
+        theme: 'dark',
+        volume: 0.8,
+        interface: { reduceMotion: false, showGreeting: true, maskTaskTitlesInCloud: true },
+      },
+    }
+    const result = await importData(JSON.stringify(backup))
+    expect(result.success).toBe(true)
+    // Importing never turns protection off, but it may turn it on.
+    expect(loadInterface().maskTaskTitlesInCloud).toBe(true)
+  })
+
   it('sanitizes session entries during Schema v2 restore', async () => {
     const rawSessions = [
       {

@@ -493,6 +493,8 @@ describe('CloudSyncAdapter & Reconciler (src/lib/sync/adapter.ts)', () => {
     it('requires consent for unclaimed local history when the provenance marker is missing', async () => {
       saveSessions([{ id: 'orphan-history', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'History without a known owner' }])
       saveTombstones([{ id: 'orphan-tombstone', deletedAt: '2026-10-09T10:00:00Z' }])
+      // The device was bound to an account once and an older build cleared the marker.
+      localStorage.setItem('ff3_owner_seen', '1')
       expect(loadLastSyncedUid()).toBeNull()
 
       const adapter = new CloudSyncAdapterImpl()
@@ -509,6 +511,39 @@ describe('CloudSyncAdapter & Reconciler (src/lib/sync/adapter.ts)', () => {
       adapter.dispose()
     })
 
+    it('does not ask for consent on a device that never signed in', async () => {
+      const adapter = new CloudSyncAdapterImpl()
+      saveSessions([{ id: 'first-device-session', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'Recorded before the first sign-in' }])
+      expect(loadLastSyncedUid()).toBeNull()
+
+      const consentResolver = vi.fn().mockResolvedValue('cancel')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/user-123/sessions')?.has('first-device-session')).toBe(true)
+      adapter.dispose()
+    })
+
+    it('does not ask again when the same person returns after erasing the cloud', async () => {
+      const adapter = new CloudSyncAdapterImpl()
+      const owner = { uid: 'user-123', email: 'mateusz@example.com', displayName: null, photoURL: null }
+      vi.mocked(mockFirebaseContext.modules.signInWithPopup).mockResolvedValue({ user: owner } as Awaited<ReturnType<FirebaseModules['signInWithPopup']>>)
+      Object.assign(mockFirebaseContext.auth, { currentUser: { uid: owner.uid } })
+      await adapter.signInWithGoogle()
+      await adapter.purgeCloudData()
+
+      // Erasing the cloud deletes the account, so the same address returns with a new uid.
+      const returning = { uid: 'user-456', email: 'mateusz@example.com', displayName: null, photoURL: null }
+      vi.mocked(mockFirebaseContext.modules.signInWithPopup).mockResolvedValue({ user: returning } as Awaited<ReturnType<FirebaseModules['signInWithPopup']>>)
+      Object.assign(mockFirebaseContext.auth, { currentUser: { uid: returning.uid } })
+      saveSessions([{ id: 'kept-after-purge', date: '2026-10-11T10:00:00Z', minutes: 25, task: 'Kept locally after purge' }])
+
+      const consentResolver = vi.fn().mockResolvedValue('cancel')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/user-456/sessions')?.has('kept-after-purge')).toBe(true)
+      adapter.dispose()
+    })
+
     it('closes peer pairing and clears the replica when the account owner changes', async () => {
       vi.stubGlobal('RTCPeerConnection', class {
         iceGatheringState = 'complete'
@@ -520,19 +555,18 @@ describe('CloudSyncAdapter & Reconciler (src/lib/sync/adapter.ts)', () => {
       })
       saveLastSyncedUid('previous-user-999')
       const { LocalPeer } = await import('../desktop/peer')
-      const { LocalReplica, DOCUMENT_KEY } = await import('../desktop/replica')
+      const { LocalReplica, localReplicaKey } = await import('../desktop/replica')
       const peer = new LocalPeer(() => {})
       await peer.offer()
       saveSessions([{ id: 'old-owner-session', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'Old owner history' }])
       new LocalReplica().capture()
-      expect(localStorage.getItem(DOCUMENT_KEY)).toContain('old-owner-session')
+      expect(localStorage.getItem(localReplicaKey())).toContain('old-owner-session')
 
       try {
         const adapter = new CloudSyncAdapterImpl()
         const consentResolver = vi.fn().mockResolvedValue('replace-local')
         await adapter.signInWithGoogle(consentResolver)
         expect(peer.status).toBe('disconnected')
-        expect(localStorage.getItem(DOCUMENT_KEY)).toBeNull()
         const fresh = new LocalReplica().capture()
         expect(fresh.records['session:old-owner-session']).toBeUndefined()
         adapter.dispose()

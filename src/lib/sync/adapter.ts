@@ -25,6 +25,7 @@ import {
   loadCloudSyncState,
   loadInterface,
   loadGoals,
+  hasKnownLocalOwner,
   loadLastSyncedUid,
   loadLastSyncedProjectId,
   loadSessions,
@@ -285,12 +286,16 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
       const projectId = getFirebaseConfig().projectId
       const previousProjectId = loadLastSyncedProjectId() ?? LEGACY_FIREBASE_PROJECT_ID
       const ownerChanged = previousUid !== user.uid || previousProjectId !== projectId
-      // A missing provenance marker with non-empty local history means the local
-      // data owner is unknown (e.g. the cloud was purged by an older build that
-      // cleared the marker). That must never imply consent to upload the kept
-      // history to a newly chosen account.
-      const unclaimedLocalHistory = !previousUid && (loadSessions().length > 0 || loadTombstones().length > 0)
-      if (ownerChanged && (previousUid || unclaimedLocalHistory)) {
+      // A device that once had an owner but no longer carries the marker (the
+      // cloud was purged by a build that cleared it) must not upload the kept
+      // history without consent. A device that never signed in has no owner to
+      // lose, so its first connection stays a plain first connection.
+      const unclaimedLocalHistory = !previousUid && hasKnownLocalOwner() && (loadSessions().length > 0 || loadTombstones().length > 0)
+      // Erasing the cloud deletes the account, so the same person signs back in
+      // with a new uid. Same project and same address means the same owner.
+      const previousEmail = getPersistence().getItem('ff3_last_owner_email')
+      const samePerson = previousProjectId === projectId && previousEmail !== null && previousEmail !== '' && previousEmail === (user.email ?? '')
+      if (ownerChanged && (previousUid || unclaimedLocalHistory) && !samePerson) {
         if (!consentResolver) { await modules.signOut(auth); throw new Error('account-switch-consent-required') }
         const choice = await consentResolver({ previousUid, newUid: user.uid })
         if (choice === 'cancel') { await modules.signOut(auth); throw new Error('account-switch-cancelled') }
@@ -315,12 +320,13 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
       }
       if (ownerChanged) {
         this.lastSyncedAt = null
-        // The previous owner's P2P pairing and replica must not survive the
-        // switch: close the channels and drop the shared replica document.
+        // The previous owner's P2P pairing must not survive the switch. The
+        // replica itself is stored per owner, so it is never shared.
         closeLocalPeersForOwnerChange()
       }
       saveLastSyncedUid(user.uid)
       saveLastSyncedProjectId(projectId)
+      getPersistence().setItem('ff3_last_owner_email', user.email ?? '')
 
       const cloudUser: CloudUser = {
         uid: user.uid,

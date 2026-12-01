@@ -346,9 +346,9 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
   if (!interfacePrefs) {
     return { success: false, error: 'Invalid backup file: interface failed validation' }
   }
-  // Importing a backup must not weaken the task-title mask: only an explicit
-  // decision in settings can change maskTaskTitlesInCloud.
-  const safeInterface = { ...interfacePrefs, maskTaskTitlesInCloud: loadInterface().maskTaskTitlesInCloud }
+  // Importing a backup may enable the task-title mask but never disable it:
+  // only an explicit decision in settings can turn protection off.
+  const safeInterface = { ...interfacePrefs, maskTaskTitlesInCloud: loadInterface().maskTaskTitlesInCloud || interfacePrefs.maskTaskTitlesInCloud === true }
 
   if (!Array.isArray(data.sounds)) {
     return { success: false, error: 'Invalid backup file: sounds must be an array' }

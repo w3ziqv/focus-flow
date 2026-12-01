@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalPeer, closeLocalPeersForOwnerChange, localPeerOwnerScope } from './peer'
-import { LocalReplica, DOCUMENT_KEY } from './replica'
+import { LocalReplica, localReplicaKey } from './replica'
+import { replicaStorageKey } from './replicaKey'
 import { getPersistence } from './runtime'
 import { loadSessions, saveLastSyncedProjectId, saveLastSyncedUid, saveSessions } from '../storage'
 
@@ -59,29 +60,31 @@ describe('peer pairing owner scope', () => {
     expect(peer.status).toBe('pairing')
   })
 
-  it('refuses a queued replica from the previous owner after an account change', async () => {
+  it('refuses an archive that another account stamped', async () => {
     const { peer, channel } = await open()
     saveSessions([replicaOf('old-owner-session', 'Old owner history')])
-    const data = JSON.stringify(new LocalReplica().capture())
-    localStorage.clear()
-    saveLastSyncedUid('user-b')
-    for (const frame of frames(data)) channel.onmessage?.call(channel, { data: frame } as MessageEvent)
+    const foreign = JSON.stringify({ app: 'focus-flow', owner: 'user-a|project-a', document: new LocalReplica().capture() })
+    saveSessions([])
+    for (const frame of frames(foreign)) channel.onmessage?.call(channel, { data: frame } as MessageEvent)
     expect(peer.status).toBe('error')
     expect(loadSessions()).toHaveLength(0)
   })
 
-  it('closes open channels and drops the shared replica on owner change', async () => {
+  it('closes open channels and keeps each owner on its own replica', async () => {
     const { peer } = await open()
     saveSessions([replicaOf('old-owner-session', 'Old owner history')])
     new LocalReplica().capture()
-    expect(getPersistence().getItem(DOCUMENT_KEY)).toContain('old-owner-session')
+    expect(getPersistence().getItem(localReplicaKey())).toContain('old-owner-session')
     // The consented account switch replaces local history and switches owner.
     saveSessions([])
     saveLastSyncedUid('user-b')
     closeLocalPeersForOwnerChange()
     expect(peer.status).toBe('disconnected')
-    expect(getPersistence().getItem(DOCUMENT_KEY)).toBeNull()
     const fresh = new LocalReplica().capture()
     expect(fresh.records['session:old-owner-session']).toBeUndefined()
+    // The previous owner keeps its own document, so returning to it restores nothing foreign.
+    expect(getPersistence().getItem(replicaStorageKey('user-a', 'project-a'))).toBeNull()
+    saveLastSyncedUid(null)
+    expect(new LocalReplica().capture().records['session:old-owner-session']).toBeDefined()
   })
 })

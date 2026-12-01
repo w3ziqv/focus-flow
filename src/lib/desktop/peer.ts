@@ -1,6 +1,4 @@
 import { LocalReplica } from './replica'
-import { DOCUMENT_KEY } from './replica'
-import { getPersistence } from './runtime'
 import { loadLastSyncedProjectId, loadLastSyncedUid } from '../storage'
 export type PeerStatus = 'disconnected' | 'pairing' | 'connected' | 'syncing' | 'synced' | 'error'
 interface PairingCode { app: 'focus-flow'; version: 3; description: RTCSessionDescriptionInit }
@@ -17,13 +15,12 @@ export function localPeerOwnerScope(): string {
 const activePeers = new Set<LocalPeer>()
 
 /**
- * Close every open peer channel and drop the shared replica document when the
- * account owner changes: a pairing made under the previous owner must neither
- * keep streaming nor resurrect the previous owner's history for the new one.
+ * Close every open peer channel when the account owner changes. Replica
+ * documents are already stored per owner, so nothing is dropped here: the new
+ * owner starts from an empty document and the previous one keeps its own.
  */
 export function closeLocalPeersForOwnerChange(): void {
   for (const peer of [...activePeers]) peer.disconnect()
-  getPersistence().removeItem(DOCUMENT_KEY)
 }
 
 export function parsePairingCode(code: string): PairingCode {
@@ -54,7 +51,7 @@ export class LocalPeer {
   private syncTimer: ReturnType<typeof setTimeout> | null = null
   private sendQueue: Promise<void> = Promise.resolve()
   private disposeStorage: (() => void) | null = null
-  private readonly ownerScope: string
+  private ownerScope: string
   public status: PeerStatus = 'disconnected'
   public error: string | null = null
   constructor(private readonly onChange: () => void) {
@@ -66,6 +63,9 @@ export class LocalPeer {
   private fail(error: unknown): void { this.error = String(error); this.statusChanged('error') }
   private createConnection(): RTCPeerConnection {
     this.disconnect()
+    // A new pairing binds to the account that is signed in now, not to the one
+    // that was signed in when this object was built.
+    this.ownerScope = localPeerOwnerScope()
     // disconnect() drops the registration; a fresh offer keeps the same peer
     // object, so an owner change must still be able to close it.
     activePeers.add(this)
@@ -115,8 +115,12 @@ export class LocalPeer {
         } else if (frame.type === 'end') {
           if (!this.expected || this.received.length !== this.expected) throw Error('Incomplete peer transfer')
           if (localPeerOwnerScope() !== this.ownerScope) throw Error('Peer pairing belongs to a different account')
-          const value: unknown = JSON.parse(this.received)
-          this.replica.merge(value)
+          const payload = JSON.parse(this.received) as { app?: unknown; owner?: unknown; document?: unknown }
+          // The sender states which account the archive belongs to; a device
+          // still paired under another account must not be able to push its
+          // history into this one.
+          if (payload?.app !== 'focus-flow' || payload.owner !== localPeerOwnerScope()) throw Error('Peer archive belongs to a different account')
+          this.replica.merge(payload.document)
           this.received = ''; this.expected = 0
           if (this.transferTimer) clearTimeout(this.transferTimer)
           this.transferTimer = null
@@ -159,7 +163,7 @@ export class LocalPeer {
     const channel = this.channel
     if (!channel || channel.readyState !== 'open') throw Error('Devices are not connected')
     if (localPeerOwnerScope() !== this.ownerScope) throw Error('Peer pairing belongs to a different account')
-    const data = JSON.stringify(this.replica.capture())
+    const data = JSON.stringify({ app: 'focus-flow', owner: this.ownerScope, document: this.replica.capture() })
     if (data.length > MAX_TRANSFER) throw Error('Peer archive exceeds transfer limit')
     this.sendQueue = this.sendQueue.catch(() => {}).then(async () => {
       const send = async (frame: unknown) => {

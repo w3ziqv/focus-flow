@@ -1,23 +1,33 @@
 import { canonical, mergeDocuments, setReplicaValue, validateClock, type ReplicaDocument, type ReplicaRecord } from './crdt'
 import { getPersistence } from './runtime'
-import { isSessionEntry, isSettings, loadSessions, loadTombstones, saveSessions, saveStats, saveSettings, loadStats, weekStartOf } from '../storage'
+import { isSessionEntry, isSettings, loadLastSyncedProjectId, loadLastSyncedUid, loadSessions, loadTombstones, saveSessions, saveStats, saveSettings, loadStats, weekStartOf } from '../storage'
+import { replicaStorageKey, LEGACY_REPLICA_KEY } from './replicaKey'
 import type { SessionLogEntryV2 } from '../../types'
 
-export const DOCUMENT_KEY = 'ff3_replica'
 const DEVICE_KEY = 'ff3_device'
+
+/** Key of the replica document that belongs to the current account and backend. */
+export function localReplicaKey(): string {
+  return replicaStorageKey(loadLastSyncedUid(), loadLastSyncedProjectId())
+}
+
 export class LocalReplica {
   private document: ReplicaDocument
   private readonly device: string
+  private readonly key: string
   constructor() {
     const storage = getPersistence()
     this.device = storage.getItem(DEVICE_KEY) ?? crypto.randomUUID()
     storage.setItem(DEVICE_KEY, this.device)
-    const raw = storage.getItem(DOCUMENT_KEY)
+    this.key = localReplicaKey()
+    // A device that never signed in adopts the pre-scoping document; anything
+    // else reads only its own owner's records.
+    const raw = storage.getItem(this.key) ?? (this.key === replicaStorageKey(null, null) ? storage.getItem(LEGACY_REPLICA_KEY) : null)
     this.document = raw ? validateReplica(JSON.parse(raw)) : { version: 3, records: {} }
     this.capture()
   }
   capture(): ReplicaDocument {
-    const stored = getPersistence().getItem(DOCUMENT_KEY)
+    const stored = getPersistence().getItem(this.key)
     if (stored) this.document = mergeDocuments(this.document, validateReplica(JSON.parse(stored)))
     for (const session of loadSessions()) this.document = setReplicaValue(this.document, `session:${session.id}`, session, this.device)
     for (const tombstone of loadTombstones()) this.document = setReplicaValue(this.document, `session:${tombstone.id}`, null, this.device, true)
@@ -59,7 +69,7 @@ export class LocalReplica {
     saveStats({...current, history, streak, lastDate, minutes: sessions.reduce((sum,s) => sum+s.minutes,0), today: sessions.filter(s => new Date(s.date).toDateString()===today).length, week: sessions.filter(s => Date.parse(s.date)>=start && Date.parse(s.date)<end).length, date: today, weekStart})
     window.dispatchEvent(new Event('focus-flow:peer-sync'))
   }
-  private persist(): void { getPersistence().setItem(DOCUMENT_KEY, canonical(this.document)) }
+  private persist(): void { getPersistence().setItem(this.key, canonical(this.document)) }
 }
 export function validateReplica(value: unknown): ReplicaDocument {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid peer data')
