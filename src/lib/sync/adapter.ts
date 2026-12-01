@@ -25,6 +25,7 @@ import {
   loadCloudSyncState,
   loadInterface,
   loadGoals,
+  hasKnownLocalOwner,
   loadLastSyncedUid,
   loadLastSyncedProjectId,
   loadSessions,
@@ -47,6 +48,7 @@ import {
 } from '../storage'
 import { detectPlatform } from '../platform'
 import { getPersistence } from '../desktop/runtime'
+import { closeLocalPeersForOwnerChange } from '../desktop/peer'
 import { applyRemote, isRemoteWrite, readOutbox, acknowledgeOutbox, clearOutbox } from './outbox'
 import { historyDays, mergeDailyHistory } from './history'
 import { nativeInvoke } from '../desktop/runtime'
@@ -284,14 +286,22 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
       const projectId = getFirebaseConfig().projectId
       const previousProjectId = loadLastSyncedProjectId() ?? LEGACY_FIREBASE_PROJECT_ID
       const ownerChanged = previousUid !== user.uid || previousProjectId !== projectId
-      if (previousUid && ownerChanged) {
+      // A device that once had an owner but no longer carries the marker (the
+      // cloud was purged by a build that cleared it) must not upload the kept
+      // history without consent. A device that never signed in has no owner to
+      // lose, so its first connection stays a plain first connection.
+      const unclaimedLocalHistory = !previousUid && hasKnownLocalOwner() && (loadSessions().length > 0 || loadTombstones().length > 0)
+      // Erasing the cloud deletes the account, so the same person signs back in
+      // with a new uid. Same project and same address means the same owner.
+      const previousEmail = getPersistence().getItem('ff3_last_owner_email')
+      const samePerson = previousProjectId === projectId && previousEmail !== null && previousEmail !== '' && previousEmail === (user.email ?? '')
+      if (ownerChanged && (previousUid || unclaimedLocalHistory) && !samePerson) {
         if (!consentResolver) { await modules.signOut(auth); throw new Error('account-switch-consent-required') }
-        let choice: AccountSwitchChoice = 'replace-local'
-        if (consentResolver) {
-          choice = await consentResolver({ previousUid, newUid: user.uid })
-        }
+        const choice = await consentResolver({ previousUid, newUid: user.uid })
         if (choice === 'cancel') { await modules.signOut(auth); throw new Error('account-switch-cancelled') }
-        const backupOwner = previousProjectId === projectId ? previousUid : `${encodeURIComponent(previousProjectId)}_${previousUid}`
+        const backupOwner = previousUid
+          ? previousProjectId === projectId ? previousUid : `${encodeURIComponent(previousProjectId)}_${previousUid}`
+          : 'local'
         getPersistence().setItem(`ff3_account_backup_${backupOwner}`, JSON.stringify({session: loadSession(), sessions: loadSessions(), tombstones: loadTombstones(), stats: loadStats(), settings: loadSettings(), sound: loadSoundPreferences(), interface: loadInterface(), outbox: readOutbox()}))
         if (choice === 'replace-local') {
           clearOutbox()
@@ -308,9 +318,15 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
           })
         }
       }
-      if (ownerChanged) this.lastSyncedAt = null
+      if (ownerChanged) {
+        this.lastSyncedAt = null
+        // The previous owner's P2P pairing must not survive the switch. The
+        // replica itself is stored per owner, so it is never shared.
+        closeLocalPeersForOwnerChange()
+      }
       saveLastSyncedUid(user.uid)
       saveLastSyncedProjectId(projectId)
+      getPersistence().setItem('ff3_last_owner_email', user.email ?? '')
 
       const cloudUser: CloudUser = {
         uid: user.uid,
@@ -870,8 +886,9 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
         }
       }
 
-      saveLastSyncedUid(null)
-      saveLastSyncedProjectId(null)
+      // Keep the local provenance marker (uid + project) after erasing the
+      // cloud: signing into a different account must still require explicit
+      // consent before the kept local history is uploaded anywhere.
       await this.signOut()
     } catch (err) {
       this.setSyncStatus('error', err)

@@ -8,6 +8,7 @@ import type {
   TaskPreset,
 } from '../types'
 import { exportData, exportDataString, importData, isBackupFile } from './dataPort'
+import { getSoundBlob } from './soundStore'
 import {
   loadCustomSounds,
   loadInterface,
@@ -38,7 +39,9 @@ vi.mock('./soundStore', () => ({
     soundBlobs.set(id, { name, blob })
   }),
   getSoundBlob: vi.fn(async (id: string) => soundBlobs.get(id)?.blob ?? null),
-  deleteSound: vi.fn(async () => undefined),
+  deleteSound: vi.fn(async (id: string) => {
+    soundBlobs.delete(id)
+  }),
   migrateLegacySounds: vi.fn(async () => undefined),
   isAudioUpload: vi.fn(() => true),
   probeAudio: vi.fn(async () => true),
@@ -213,12 +216,39 @@ describe('dataPort - importData Schema v2 Restore', () => {
     expect(loadLang()).toBe('en')
     expect(loadTheme()).toBe('dark')
     expect(loadVolume()).toBe(0.9)
-    expect(loadInterface()).toEqual({ reduceMotion: true, showGreeting: false })
+    // The import must not weaken the local title mask, so the parsed flag from
+    // the file is replaced by the value already in storage.
+    expect(loadInterface()).toEqual({ reduceMotion: true, showGreeting: false, maskTaskTitlesInCloud: false })
 
-    // Verify sound blob persistence in soundStore
-    expect(loadCustomSounds()).toEqual([{ id: 's-imported', name: 'Rain Storm' }])
-    expect(soundBlobs.get('s-imported')?.name).toBe('Rain Storm')
-    expect(await soundBlobs.get('s-imported')?.blob.text()).toBe('rain-audio-bytes')
+    // Verify sound blob persistence in soundStore under the fresh import id
+    const importedSound = loadCustomSounds()[0]
+    expect(importedSound.name).toBe('Rain Storm')
+    expect(soundBlobs.get(importedSound.id)?.name).toBe('Rain Storm')
+    expect(await soundBlobs.get(importedSound.id)?.blob.text()).toBe('rain-audio-bytes')
+  })
+
+  it('keeps the title mask enabled when the backup asks for it on a fresh device', async () => {
+    saveInterface({ reduceMotion: false, showGreeting: true, maskTaskTitlesInCloud: false })
+    const backup = {
+      app: 'focus-flow',
+      version: 2,
+      exportedAt: '2026-09-16T12:00:00.000Z',
+      data: {
+        settings: { focus: 25, short: 5, long: 15, rounds: 4, autoStart: false },
+        stats: { today: 0, week: 0, streak: 0, minutes: 0, history: {} },
+        sessions: [],
+        presets: [],
+        sounds: [],
+        lang: 'en',
+        theme: 'dark',
+        volume: 0.8,
+        interface: { reduceMotion: false, showGreeting: true, maskTaskTitlesInCloud: true },
+      },
+    }
+    const result = await importData(JSON.stringify(backup))
+    expect(result.success).toBe(true)
+    // Importing never turns protection off, but it may turn it on.
+    expect(loadInterface().maskTaskTitlesInCloud).toBe(true)
   })
 
   it('sanitizes session entries during Schema v2 restore', async () => {
@@ -266,6 +296,72 @@ describe('dataPort - importData Schema v2 Restore', () => {
 
     const savedPresets = loadPresets()
     expect(savedPresets[0].label).toBe(('Preset ' + 'X'.repeat(300)).slice(0, 200))
+  })
+
+  it('keeps the current task-title mask when a backup tries to disable it', async () => {
+    saveInterface({ reduceMotion: false, showGreeting: true, maskTaskTitlesInCloud: true })
+    const backup = {
+      app: 'focus-flow',
+      version: 2,
+      exportedAt: '2026-09-16T08:00:00.000Z',
+      data: {
+        settings: { focus: 25, short: 5, long: 15, rounds: 4, autoStart: false },
+        stats: { today: 1, week: 1, streak: 1, minutes: 25, history: {} },
+        sessions: [],
+        presets: [],
+        sounds: [],
+        lang: 'pl',
+        theme: 'light',
+        volume: 0.7,
+        interface: { reduceMotion: true, showGreeting: false, maskTaskTitlesInCloud: false },
+      },
+    }
+
+    const result = await importData(JSON.stringify(backup))
+    expect(result).toEqual({ success: true, count: 0 })
+
+    const importedInterface = loadInterface()
+    // The imported interface applies, but the privacy mask keeps its current value.
+    expect(importedInterface.reduceMotion).toBe(true)
+    expect(importedInterface.showGreeting).toBe(false)
+    expect(importedInterface.maskTaskTitlesInCloud).toBe(true)
+  })
+  it('does not overwrite an existing sound when the core import commit fails', async () => {
+    soundBlobs.set('shared-id', { name: 'Original', blob: new Blob(['original-bytes']) })
+    saveCustomSounds([{ id: 'shared-id', name: 'Original' }])
+    const original = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'ff2_settings') throw new DOMException('Storage quota exceeded', 'QuotaExceededError')
+      return original.call(this, key, value)
+    })
+    try {
+      const backup = {
+        app: 'focus-flow',
+        version: 2,
+        exportedAt: '2026-09-16T08:00:00.000Z',
+        data: {
+          settings: { focus: 25, short: 5, long: 15, rounds: 4, autoStart: false },
+          stats: { today: 1, week: 1, streak: 1, minutes: 25, history: {} },
+          sessions: [],
+          presets: [],
+          sounds: [{ id: 'shared-id', name: 'Replacement', audio: 'data:audio/mpeg;base64,cmVwbGFjZW1lbnQtYnl0ZXM=' }],
+          lang: 'pl',
+          theme: 'light',
+          volume: 0.7,
+          interface: { reduceMotion: true, showGreeting: false },
+        },
+      }
+      const result = await importData(JSON.stringify(backup))
+      expect(result).toEqual(expect.objectContaining({ success: false, reason: 'storage' }))
+
+      // The partially failed import left the existing sound untouched.
+      expect(await (await getSoundBlob('shared-id'))!.text()).toBe('original-bytes')
+      expect(loadCustomSounds()).toEqual([{ id: 'shared-id', name: 'Original' }])
+      // No staged replacement blob survives the failed commit.
+      expect([...soundBlobs.keys()]).toEqual(['shared-id'])
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })
 
@@ -316,7 +412,8 @@ describe('dataPort - importData Schema v1 Backward Compatibility', () => {
     expect(loadLang()).toBe('en')
     expect(loadTheme()).toBe('dark')
     expect(loadVolume()).toBe(0.6)
-    expect(loadCustomSounds()).toEqual([{ id: 'cs-leg', name: 'Legacy Chime' }])
+    expect(loadCustomSounds()).toHaveLength(1)
+    expect(loadCustomSounds()[0].name).toBe('Legacy Chime')
 
     // Existing sessions, presets, and interface MUST NOT be erased
     expect(loadSessions()).toEqual(existingSessions)
@@ -341,8 +438,9 @@ describe('dataPort - importData Schema v1 Backward Compatibility', () => {
 
     const result = await importData(legacyBackup)
     expect(result).toEqual({ success: true, count: 0 })
-    expect(loadCustomSounds()).toEqual([{ id: 'cs9', name: 'inline-sound' }])
-    expect(await soundBlobs.get('cs9')?.blob.text()).toBe('Hello')
+    expect(loadCustomSounds()).toHaveLength(1)
+    expect(loadCustomSounds()[0].name).toBe('inline-sound')
+    expect(await soundBlobs.get(loadCustomSounds()[0].id)?.blob.text()).toBe('Hello')
   })
 })
 

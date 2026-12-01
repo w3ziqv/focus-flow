@@ -457,10 +457,125 @@ describe('CloudSyncAdapter & Reconciler (src/lib/sync/adapter.ts)', () => {
     expect(adapter.getAuthState().status).toBe('unauthenticated')
     expect(adapter.getSyncStatus()).toBe('offline')
     expect(mockFirebaseContext.modules.deleteUser).toHaveBeenCalled()
-    expect(loadLastSyncedUid()).toBeNull()
+    // The local provenance marker survives the purge so a different account
+    // still requires explicit consent for the kept local history.
+    expect(loadLastSyncedUid()).toBe('user-123')
   })
 
   describe('Multi-Account Consent Guard', () => {
+    it('requires consent again after a cloud purge when signing into a different account', async () => {
+      const adapter = new CloudSyncAdapterImpl()
+      await adapter.signInWithGoogle()
+      await adapter.pushSession({ id: 'purged-owner-session', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'Kept locally after purge' })
+      await adapter.purgeCloudData()
+      saveSessions([{ id: 'kept-after-purge', date: '2026-10-11T10:00:00Z', minutes: 25, task: 'Kept locally after purge' }])
+      // pushSession before the purge already wrote once; only the upload of the
+      // kept history after the refused consent matters here.
+      vi.mocked(mockFirebaseContext.modules.writeBatch).mockClear()
+
+      vi.mocked(mockFirebaseContext.modules.signInWithPopup).mockResolvedValue({
+        user: { uid: 'other-user', email: 'other@example.com', displayName: null, photoURL: null },
+      } as Awaited<ReturnType<FirebaseModules['signInWithPopup']>>)
+      // The real popup also replaces the authenticated user in the auth context.
+      Object.assign(mockFirebaseContext.auth, { currentUser: { uid: 'other-user' } })
+
+      await expect(adapter.signInWithGoogle()).rejects.toThrow('account-switch-consent-required')
+      expect(mockFirebaseContext.modules.writeBatch).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/other-user/sessions')?.has('kept-after-purge')).toBeFalsy()
+
+      const consentResolver = vi.fn().mockResolvedValue('merge')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).toHaveBeenCalledWith({ previousUid: 'user-123', newUid: 'other-user' })
+      expect(mockCollectionStore.get('users/other-user/sessions')?.has('kept-after-purge')).toBe(true)
+      adapter.dispose()
+    })
+
+    it('requires consent for unclaimed local history when the provenance marker is missing', async () => {
+      saveSessions([{ id: 'orphan-history', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'History without a known owner' }])
+      saveTombstones([{ id: 'orphan-tombstone', deletedAt: '2026-10-09T10:00:00Z' }])
+      // The device was bound to an account once and an older build cleared the marker.
+      localStorage.setItem('ff3_owner_seen', '1')
+      expect(loadLastSyncedUid()).toBeNull()
+
+      const adapter = new CloudSyncAdapterImpl()
+      await expect(adapter.signInWithGoogle()).rejects.toThrow('account-switch-consent-required')
+      expect(mockFirebaseContext.modules.writeBatch).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/user-123/sessions')?.has('orphan-history')).toBeFalsy()
+      expect(loadSessions()).toHaveLength(1)
+
+      const consentResolver = vi.fn().mockResolvedValue('merge')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).toHaveBeenCalledWith({ previousUid: null, newUid: 'user-123'})
+      expect(mockCollectionStore.get('users/user-123/sessions')?.has('orphan-history')).toBe(true)
+      expect(localStorage.getItem('ff3_account_backup_local')).toContain('History without a known owner')
+      adapter.dispose()
+    })
+
+    it('does not ask for consent on a device that never signed in', async () => {
+      const adapter = new CloudSyncAdapterImpl()
+      saveSessions([{ id: 'first-device-session', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'Recorded before the first sign-in' }])
+      expect(loadLastSyncedUid()).toBeNull()
+
+      const consentResolver = vi.fn().mockResolvedValue('cancel')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/user-123/sessions')?.has('first-device-session')).toBe(true)
+      adapter.dispose()
+    })
+
+    it('does not ask again when the same person returns after erasing the cloud', async () => {
+      const adapter = new CloudSyncAdapterImpl()
+      const owner = { uid: 'user-123', email: 'mateusz@example.com', displayName: null, photoURL: null }
+      vi.mocked(mockFirebaseContext.modules.signInWithPopup).mockResolvedValue({ user: owner } as Awaited<ReturnType<FirebaseModules['signInWithPopup']>>)
+      Object.assign(mockFirebaseContext.auth, { currentUser: { uid: owner.uid } })
+      await adapter.signInWithGoogle()
+      await adapter.purgeCloudData()
+
+      // Erasing the cloud deletes the account, so the same address returns with a new uid.
+      const returning = { uid: 'user-456', email: 'mateusz@example.com', displayName: null, photoURL: null }
+      vi.mocked(mockFirebaseContext.modules.signInWithPopup).mockResolvedValue({ user: returning } as Awaited<ReturnType<FirebaseModules['signInWithPopup']>>)
+      Object.assign(mockFirebaseContext.auth, { currentUser: { uid: returning.uid } })
+      saveSessions([{ id: 'kept-after-purge', date: '2026-10-11T10:00:00Z', minutes: 25, task: 'Kept locally after purge' }])
+
+      const consentResolver = vi.fn().mockResolvedValue('cancel')
+      await adapter.signInWithGoogle(consentResolver)
+      expect(consentResolver).not.toHaveBeenCalled()
+      expect(mockCollectionStore.get('users/user-456/sessions')?.has('kept-after-purge')).toBe(true)
+      adapter.dispose()
+    })
+
+    it('closes peer pairing and clears the replica when the account owner changes', async () => {
+      vi.stubGlobal('RTCPeerConnection', class {
+        iceGatheringState = 'complete'
+        localDescription = { toJSON: () => ({ type: 'offer', sdp: '' }) }
+        createDataChannel() { return { label: 'focus-flow-v3', readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() } }
+        async createOffer() { return { type: 'offer', sdp: '' } }
+        async setLocalDescription() {}
+        close() {}
+      })
+      saveLastSyncedUid('previous-user-999')
+      const { LocalPeer } = await import('../desktop/peer')
+      const { LocalReplica, localReplicaKey } = await import('../desktop/replica')
+      const peer = new LocalPeer(() => {})
+      await peer.offer()
+      saveSessions([{ id: 'old-owner-session', date: '2026-10-10T10:00:00Z', minutes: 25, task: 'Old owner history' }])
+      new LocalReplica().capture()
+      expect(localStorage.getItem(localReplicaKey())).toContain('old-owner-session')
+
+      try {
+        const adapter = new CloudSyncAdapterImpl()
+        const consentResolver = vi.fn().mockResolvedValue('replace-local')
+        await adapter.signInWithGoogle(consentResolver)
+        expect(peer.status).toBe('disconnected')
+        const fresh = new LocalReplica().capture()
+        expect(fresh.records['session:old-owner-session']).toBeUndefined()
+        adapter.dispose()
+      } finally {
+        peer.disconnect()
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('requires consent across projects even for the same UID, without uploading before consent', async () => {
       vi.stubEnv('VITE_FIREBASE_PROJECT_ID', 'new-backend')
       saveLastSyncedUid('user-123')

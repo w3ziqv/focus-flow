@@ -1,6 +1,7 @@
 import { trackCloudWrite } from './sync/outbox'
 import { canonical, setReplicaValue, type ReplicaDocument } from './desktop/crdt'
 import { getPersistence } from './desktop/runtime'
+import { replicaStorageKey } from './desktop/replicaKey'
 import { isLang, languageFromLocales, parseStoredLanguage } from '../domain/language'
 import { translate } from './translations'
 export { weekStartOf } from '../domain/calendar'
@@ -513,14 +514,15 @@ export function saveTombstones(tombstones: SessionTombstone[]): void {
   // Once P2P has been used, keep deletions in its permanent causal metadata.
   // Cloud tombstones may expire while this device remains disconnected.
   const store = getPersistence()
-  const replica = store.getItem('ff3_replica')
+  const replicaKey = replicaStorageKey(loadLastSyncedUid(), loadLastSyncedProjectId())
+  const replica = store.getItem(replicaKey)
   const device = store.getItem('ff3_device')
   write(KEYS.tombstones, sanitized)
   if (replica && device) {
     try {
       let document = JSON.parse(replica) as ReplicaDocument
       for (const item of sanitized) document = setReplicaValue(document, `session:${item.id}`, null, device, true)
-      store.setItem('ff3_replica', canonical(document))
+      store.setItem(replicaKey, canonical(document))
     } catch (error) {
       // Keep the ordinary deletion durable even if P2P metadata needs recovery.
       window.dispatchEvent(new CustomEvent('focus-flow:persistence', { detail: String(error) }))
@@ -587,11 +589,30 @@ export function loadLastSyncedUid(): string | null {
   return readString(KEYS.lastSyncedUid)
 }
 
+const OWNER_SEEN_KEY = 'ff3_owner_seen'
+
+/**
+ * True once this device stored an account as the owner of its data, even if the
+ * marker was cleared later. A device that never signed in has no owner at all,
+ * which is different from losing track of one.
+ */
+export function hasKnownLocalOwner(): boolean {
+  const store = getPersistence()
+  if (store.getItem(OWNER_SEEN_KEY) === '1') return true
+  // Devices that signed in before this marker existed still had an owner.
+  if (readString(KEYS.lastSyncedUid) !== null) {
+    store.setItem(OWNER_SEEN_KEY, '1')
+    return true
+  }
+  return false
+}
+
 export function saveLastSyncedUid(uid: string | null): void {
   if (uid === null) {
     getPersistence().removeItem(KEYS.lastSyncedUid)
   } else {
     getPersistence().setItem(KEYS.lastSyncedUid, uid)
+    getPersistence().setItem(OWNER_SEEN_KEY, '1')
   }
 }
 
