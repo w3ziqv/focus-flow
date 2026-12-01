@@ -70,6 +70,24 @@ describe('peer pairing owner scope', () => {
     expect(loadSessions()).toHaveLength(0)
   })
 
+  it('lets a live peer re-pair under a new account without the old history', async () => {
+    const { peer } = await open()
+    saveSessions([replicaOf('old-owner-session', 'Old owner history')])
+    new LocalReplica().capture()
+    // Same object, new account: the pairing must rebuild its replica.
+    saveSessions([replicaOf('new-owner-session', 'New owner history')])
+    saveLastSyncedUid('user-b')
+    await peer.offer()
+    const channel = channels.at(-1)!
+    const sent: string[] = []
+    vi.spyOn(channel, 'send').mockImplementation(((raw: string) => { sent.push(raw) }) as never)
+    await peer.sync()
+    const payload = JSON.parse(sent.map(frame => JSON.parse(frame) as { data?: string }).map(frame => frame.data ?? '').join(''))
+    expect(payload.document.records['session:old-owner-session']).toBeUndefined()
+    expect(payload.document.records['session:new-owner-session']).toBeDefined()
+    expect(payload.owner).toBe('user-b|default')
+  })
+
   it('closes open channels and keeps each owner on its own replica', async () => {
     const { peer } = await open()
     saveSessions([replicaOf('old-owner-session', 'Old owner history')])

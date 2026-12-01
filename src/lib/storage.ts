@@ -597,7 +597,14 @@ const OWNER_SEEN_KEY = 'ff3_owner_seen'
  * which is different from losing track of one.
  */
 export function hasKnownLocalOwner(): boolean {
-  return getPersistence().getItem(OWNER_SEEN_KEY) === '1'
+  const store = getPersistence()
+  if (store.getItem(OWNER_SEEN_KEY) === '1') return true
+  // Devices that signed in before this marker existed still had an owner.
+  if (readString(KEYS.lastSyncedUid) !== null) {
+    store.setItem(OWNER_SEEN_KEY, '1')
+    return true
+  }
+  return false
 }
 
 export function saveLastSyncedUid(uid: string | null): void {

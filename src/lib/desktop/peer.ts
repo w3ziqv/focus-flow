@@ -64,8 +64,10 @@ export class LocalPeer {
   private createConnection(): RTCPeerConnection {
     this.disconnect()
     // A new pairing binds to the account that is signed in now, not to the one
-    // that was signed in when this object was built.
+    // that was signed in when this object was built, and it must not carry the
+    // previous account's replica under the new owner's stamp.
     this.ownerScope = localPeerOwnerScope()
+    this.replica = new LocalReplica()
     // disconnect() drops the registration; a fresh offer keeps the same peer
     // object, so an owner change must still be able to close it.
     activePeers.add(this)
