@@ -38,7 +38,7 @@ import {
   saveVolume,
   withStorageTransaction,
 } from './storage'
-import { getSoundBlob, isAudioUpload, probeAudio, putSound } from './soundStore'
+import { getSoundBlob, isAudioUpload, probeAudio, putSound, deleteSound } from './soundStore'
 import { isLang } from '../domain/language'
 
 export type {
@@ -169,19 +169,28 @@ async function restoreSounds(sounds: unknown[]): Promise<CustomSound[]> {
     if (typeof v.id !== 'string' || !v.id.trim() || v.id.length > 64 || typeof v.name !== 'string' || v.name.length > 200) continue
     const audio = typeof v.audio === 'string' ? v.audio : typeof v.dataUrl === 'string' ? v.dataUrl : null
     if (audio !== null && !audio.startsWith('data:audio/')) continue
+    // Never write over an id that may exist locally: a partially failed
+    // import must not replace existing audio. Metadata switches to the fresh
+    // ids only when the whole import commits.
+    const id = crypto.randomUUID()
     if (audio !== null) {
       try {
         const blob = await (await fetch(audio)).blob()
         if (blob.size > MAX_SOUND_SIZE || !isAudioUpload({ type: blob.type, name: v.name })) continue
         if (!(await probeAudio(blob))) continue
-        await putSound(v.id, v.name, blob)
+        await putSound(id, v.name, blob)
       } catch {
         continue
       }
     }
-    metas.push({ id: v.id, name: v.name })
+    metas.push({ id, name: v.name })
   }
   return metas
+}
+
+/** Remove blobs staged by an import whose core commit failed. */
+async function discardImportedSounds(sounds: CustomSound[]): Promise<void> {
+  await Promise.allSettled(sounds.map(sound => deleteSound(sound.id)))
 }
 
 export const MAX_BACKUP_SIZE_BYTES: number = 250 * 1024 * 1024
@@ -282,7 +291,10 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
       }
       if (sounds !== null) saveCustomSounds(sounds)
     })
-    if (!saved) return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
+    if (!saved) {
+      await discardImportedSounds(sounds ?? [])
+      return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
+    }
     return { success: true, count: 0 }
   }
 
@@ -334,6 +346,9 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
   if (!interfacePrefs) {
     return { success: false, error: 'Invalid backup file: interface failed validation' }
   }
+  // Importing a backup must not weaken the task-title mask: only an explicit
+  // decision in settings can change maskTaskTitlesInCloud.
+  const safeInterface = { ...interfacePrefs, maskTaskTitlesInCloud: loadInterface().maskTaskTitlesInCloud }
 
   if (!Array.isArray(data.sounds)) {
     return { success: false, error: 'Invalid backup file: sounds must be an array' }
@@ -365,13 +380,16 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     saveStats(stats)
     saveSessions(sanitizedSessions)
     savePresets(sanitizedPresets)
-    saveInterface(interfacePrefs)
+    saveInterface(safeInterface)
     saveLang(lang)
     saveTheme(theme)
     saveVolume(volume)
     saveCustomSounds(sounds)
   })
-  if (!saved) return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
+  if (!saved) {
+    await discardImportedSounds(sounds)
+    return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
+  }
 
   return { success: true, count: sanitizedSessions.length }
 }

@@ -3,7 +3,7 @@ import { getPersistence } from './runtime'
 import { isSessionEntry, isSettings, loadSessions, loadTombstones, saveSessions, saveStats, saveSettings, loadStats, weekStartOf } from '../storage'
 import type { SessionLogEntryV2 } from '../../types'
 
-const DOCUMENT_KEY = 'ff3_replica'
+export const DOCUMENT_KEY = 'ff3_replica'
 const DEVICE_KEY = 'ff3_device'
 export class LocalReplica {
   private document: ReplicaDocument

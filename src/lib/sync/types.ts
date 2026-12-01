@@ -168,7 +168,8 @@ export interface CloudSyncState {
 export type AccountSwitchChoice = 'merge' | 'replace-local' | 'cancel'
 
 export interface AccountSwitchEvent {
-  readonly previousUid: string
+  /** Previous owner of the local history, or null when the origin is unknown (e.g. purged by an older build). */
+  readonly previousUid: string | null
   readonly newUid: string
 }
 

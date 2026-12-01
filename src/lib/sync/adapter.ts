@@ -47,6 +47,7 @@ import {
 } from '../storage'
 import { detectPlatform } from '../platform'
 import { getPersistence } from '../desktop/runtime'
+import { closeLocalPeersForOwnerChange } from '../desktop/peer'
 import { applyRemote, isRemoteWrite, readOutbox, acknowledgeOutbox, clearOutbox } from './outbox'
 import { historyDays, mergeDailyHistory } from './history'
 import { nativeInvoke } from '../desktop/runtime'
@@ -284,14 +285,18 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
       const projectId = getFirebaseConfig().projectId
       const previousProjectId = loadLastSyncedProjectId() ?? LEGACY_FIREBASE_PROJECT_ID
       const ownerChanged = previousUid !== user.uid || previousProjectId !== projectId
-      if (previousUid && ownerChanged) {
+      // A missing provenance marker with non-empty local history means the local
+      // data owner is unknown (e.g. the cloud was purged by an older build that
+      // cleared the marker). That must never imply consent to upload the kept
+      // history to a newly chosen account.
+      const unclaimedLocalHistory = !previousUid && (loadSessions().length > 0 || loadTombstones().length > 0)
+      if (ownerChanged && (previousUid || unclaimedLocalHistory)) {
         if (!consentResolver) { await modules.signOut(auth); throw new Error('account-switch-consent-required') }
-        let choice: AccountSwitchChoice = 'replace-local'
-        if (consentResolver) {
-          choice = await consentResolver({ previousUid, newUid: user.uid })
-        }
+        const choice = await consentResolver({ previousUid, newUid: user.uid })
         if (choice === 'cancel') { await modules.signOut(auth); throw new Error('account-switch-cancelled') }
-        const backupOwner = previousProjectId === projectId ? previousUid : `${encodeURIComponent(previousProjectId)}_${previousUid}`
+        const backupOwner = previousUid
+          ? previousProjectId === projectId ? previousUid : `${encodeURIComponent(previousProjectId)}_${previousUid}`
+          : 'local'
         getPersistence().setItem(`ff3_account_backup_${backupOwner}`, JSON.stringify({session: loadSession(), sessions: loadSessions(), tombstones: loadTombstones(), stats: loadStats(), settings: loadSettings(), sound: loadSoundPreferences(), interface: loadInterface(), outbox: readOutbox()}))
         if (choice === 'replace-local') {
           clearOutbox()
@@ -308,7 +313,12 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
           })
         }
       }
-      if (ownerChanged) this.lastSyncedAt = null
+      if (ownerChanged) {
+        this.lastSyncedAt = null
+        // The previous owner's P2P pairing and replica must not survive the
+        // switch: close the channels and drop the shared replica document.
+        closeLocalPeersForOwnerChange()
+      }
       saveLastSyncedUid(user.uid)
       saveLastSyncedProjectId(projectId)
 
@@ -870,8 +880,9 @@ export class CloudSyncAdapterImpl implements SyncStorageAdapter {
         }
       }
 
-      saveLastSyncedUid(null)
-      saveLastSyncedProjectId(null)
+      // Keep the local provenance marker (uid + project) after erasing the
+      // cloud: signing into a different account must still require explicit
+      // consent before the kept local history is uploaded anywhere.
       await this.signOut()
     } catch (err) {
       this.setSyncStatus('error', err)
