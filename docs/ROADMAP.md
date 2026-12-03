@@ -4,9 +4,9 @@ Focus Flow is a private, useful place to work. The timer stays at
 **focusflow.ink**. Accounts remain optional, active timers stay on one device,
 and personal task content is never required for product analytics.
 
-The versions below describe planned work. A prototype is a design proposal,
-not an implemented release feature. Security and data-recovery fixes take
-priority over scheduled features.
+The [release history](https://github.com/w3ziqv/focus-flow/releases) records what
+has shipped. The proposals below are not release commitments. Security and
+data-recovery fixes take priority over new features.
 
 ## 3.0 — foundation
 
@@ -88,7 +88,13 @@ measurements are recorded in the [migration report](validation/toolchain-migrati
 
 See [release details and validation limits](RELEASE-3.1.3.md).
 
-## 3.2 — an optional personal garden
+## 3.2.0 — account and device data isolation
+
+Version 3.2.0 shipped changes to account ownership, Google sync and direct
+device pairing. See the [release notes](https://github.com/w3ziqv/focus-flow/releases/tag/v3.2.0)
+for the changes and upgrade guidance.
+
+## Future: an optional personal garden
 
 ### Experience
 
@@ -115,7 +121,7 @@ without deleting work history.
   Test whether the garden helps a small volunteer group return without pressure.
   Do not introduce analytics or remote engagement scoring to measure it.
 
-## 3.3 — a more useful guide library
+## Future: a more useful guide library
 
 1. Improve discovery with clear categories, search, reading length, bookmarks and
    an obvious return to the timer. Cache text and source metadata offline.
@@ -136,7 +142,7 @@ or clearly identify access limits; users can find an article and return to the
 running timer without losing it. Review outdated material rather than growing
 the library by count alone.
 
-## 3.4 — project website at /about
+## Future: project website at /about
 
 Keep **focusflow.ink/** as the application. Add **focusflow.ink/about** as a
 separate, lightweight presentation of the project, with an obvious **Open timer**

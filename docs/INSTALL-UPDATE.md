@@ -1,13 +1,14 @@
 # Installation, updates and rollback
 
-Use the installer and metadata from the same published release. Version 3.1.3
-updates the toolchain and dependencies while retaining the interface and stored
-data. Download its installers from
-[the 3.1.3 release](https://github.com/w3ziqv/focus-flow/releases/tag/v3.1.3). Production builds
-connect to the production cloud; earlier alpha.2 installers use a separate test
-project. **Installers are unsigned**: Windows may show SmartScreen, and macOS is
-not notarized and remains experimental. SHA-256 verifies file integrity, not
+Download the installer and its metadata from the same
+[GitHub release](https://github.com/w3ziqv/focus-flow/releases/latest).
+**Installers are unsigned**: Windows may show SmartScreen, and macOS is not
+notarized and remains experimental. SHA-256 verifies file integrity, not
 publisher identity.
+
+For the pairing and account changes in 3.2.0, see the
+[3.2.0 release notes](https://github.com/w3ziqv/focus-flow/releases/tag/v3.2.0).
+Update both devices before pairing again.
 
 ## Download and verify
 
