@@ -44,22 +44,8 @@ The timer, history and settings work locally without an account. If you enable G
 
 ## Development
 
-Use Node.js 26.13.0 and npm 12.2.2. Firebase is optional for local development. See [`.env.example`](.env.example) for the available settings.
+See the [contributor guide](CONTRIBUTING.md) to run the app locally, find the right part of the code, and choose checks for your change.
 
-```sh
-npm ci
-npm run dev
-```
-
-```sh
-npm run typecheck
-npm run lint
-npm run test:run
-npm run build
-```
-
-For desktop development, install the pinned Rust toolchain from [`rust-toolchain.toml`](rust-toolchain.toml) and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Use `npm run desktop:dev` to run the app or `npm run desktop:build` to build installers.
-
-[Roadmap](docs/ROADMAP.md) · [Guide sources](docs/GUIDE-CONTENT.md) · [Interface motion](docs/MOTION.md) · [Audio credits](public/sounds/SOUNDS.md) · [Report a vulnerability](SECURITY.md)
+[Documentation index](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Report a vulnerability](SECURITY.md)
 
 Focus Flow is maintained by [Mateusz Szostak](https://github.com/w3ziqv) and released under the [MIT license](LICENSE).
