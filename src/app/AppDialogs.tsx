@@ -25,7 +25,7 @@ interface Props {
   onImportSuccess: () => void
   settings: Settings
   goals: GoalSettings
-  onSaveTimer: (settings: Settings, goals?: GoalSettings) => void
+  onSaveTimer: (settings?: Settings, goals?: GoalSettings) => void | Promise<void>
   onSyncComplete: (message: string) => void
   audio: ReturnType<typeof useAudioControls>
 }

@@ -47,6 +47,7 @@ try {
   page.on('pageerror', error => report.errors.push(error.message))
   await page.goto(url)
   await page.getByRole('button', { name: dictionaries.en['timer.start'], exact: true }).click()
+  await page.getByRole('button', { name: dictionaries.en['timer.pause'], exact: true }).waitFor()
   const original = await page.evaluate(() => ({ phase: JSON.parse(localStorage.getItem('ff2_session')), sessions: localStorage.getItem('ff2_sessions') }))
   let previous = 'en'
   async function noOverflow(label) {

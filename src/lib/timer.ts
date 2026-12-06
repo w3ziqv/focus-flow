@@ -4,6 +4,8 @@ import type { ChecklistItem, GoalSettings, Mode, SessionSnapshotV2, Settings, St
 import {
   isChecklist,
   loadGoals,
+  loadLastSyncedUid,
+  loadLastSyncedProjectId,
   loadLang,
   systemLang,
   loadSession,
@@ -14,6 +16,7 @@ import {
   saveSession,
   saveSettings,
 } from './storage'
+import { detectPlatform } from './platform'
 import { isRemoteWrite } from './sync/outbox'
 import { FocusStore } from './store'
 import { audio } from './audio'
@@ -29,7 +32,7 @@ export interface TimerEvent {
 
 export interface TimerEngine {
   settings: Settings
-  updateSettings: (next: Settings) => void
+  updateSettings: (next: Settings) => void | Promise<void>
   mode: Mode
   round: number
   running: boolean
@@ -61,45 +64,20 @@ export interface TimerEngine {
 }
 
 const TICK_MS = 250
+const AUTO_START_ID = /^auto_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 import { calculateNextPhase, durationOfMode } from './timerCore'
 const durationOf = durationOfMode
 
-function getInitialTimerData(): {
-  snapshot: SessionSnapshotV2 | null
-  stats: StatsV2
-  wakeNotice: string | null
-} {
-  const rawSnapshot = loadSession()
-  const currentSettings = loadSettings()
-  const currentStats = loadStats()
-  const now = Date.now()
-
-  if (rawSnapshot?.running === true && rawSnapshot.endTs !== null && rawSnapshot.endTs <= now) {
-    const lang = loadLang() ?? systemLang()
-    const reconciliation = reconcileExpiredSession(rawSnapshot, currentSettings, currentStats, now, lang)
-    return {
-      snapshot: reconciliation.newSnapshot,
-      stats: reconciliation.newStats,
-      wakeNotice: reconciliation.notice,
-    }
-  }
-
-  return {
-    snapshot: rawSnapshot,
-    stats: currentStats,
-    wakeNotice: null,
-  }
+function sessionId(snapshot: SessionSnapshotV2 | null): string | null {
+  return snapshot?.id ?? (snapshot?.running && snapshot.endTs !== null ? `wake_${snapshot.endTs.toString(36)}` : null)
 }
 
 export function useTimerEngine(): TimerEngine {
-  const [initialData] = useState(getInitialTimerData)
-  const [settings, setSettings] = useState<Settings>(() => initialData.snapshot?.phaseSettings ?? loadSettings())
-
-  const [stats, setStats] = useState<StatsV2>(() => initialData.stats)
-  const [wakeNotice, setWakeNotice] = useState<string | null>(() => initialData.wakeNotice)
-
-  const snapshot = initialData.snapshot
+  const [snapshot] = useState(loadSession)
+  const [settings, setSettings] = useState<Settings>(() => snapshot?.phaseSettings ?? loadSettings())
+  const [stats, setStats] = useState(loadStats)
+  const [wakeNotice, setWakeNotice] = useState<string | null>(null)
   const [mode, setMode] = useState<Mode>(() => snapshot?.mode ?? 'focus')
   const [round, setRound] = useState<number>(() => snapshot?.round ?? 0)
   const [task, setTaskState] = useState<string>(() => snapshot?.task ?? '')
@@ -118,7 +96,7 @@ export function useTimerEngine(): TimerEngine {
     }
     return snapshot.remainingMs
   })
-  const [running, setRunning] = useState<boolean>(() => snapshot?.running === true && (snapshot?.endTs ?? 0) > Date.now())
+  const [running, setRunning] = useState<boolean>(() => snapshot?.running === true && snapshot.endTs !== null)
 
   const endTsRef = useRef<number | null>(running && snapshot?.endTs ? snapshot.endTs : null)
   const remainingRef = useRef<number>(remainingMs)
@@ -126,55 +104,91 @@ export function useTimerEngine(): TimerEngine {
   const modeRef = useRef<Mode>(mode)
   const roundRef = useRef<number>(round)
   const settingsRef = useRef<Settings>(settings)
-  const pendingRemoteSettings = useRef<Settings | null>(snapshot?.phaseSettings ? loadSettings() : null)
-  const applyPendingSettings = useCallback(() => {
-    if (!pendingRemoteSettings.current) return
-    settingsRef.current = pendingRemoteSettings.current
-    setSettings(pendingRemoteSettings.current)
-    pendingRemoteSettings.current = null
+  const loadNextPhaseSettings = useCallback(() => {
+    const next = loadSettings()
+    settingsRef.current = next
+    setSettings(next)
   }, [])
-  const statsRef = useRef<StatsV2>(stats)
   const taskRef = useRef<string>(task)
   const taskDoneRef = useRef<boolean>(taskDone)
   const checklistRef = useRef<ChecklistItem[]>(checklist)
   const goalsRef = useRef<GoalSettings>(goals)
-  const autoStartTimer = useRef<number | null>(null)
+  const [autoStartId, setAutoStartId] = useState<string | null>(null)
   const celebrationTimer = useRef<number | null>(null)
-  const sessionIdRef = useRef<string | null>(snapshot?.id ?? (snapshot?.running && snapshot.endTs ? `wake_${snapshot.endTs.toString(36)}` : null))
+  const sessionIdRef = useRef<string | null>(sessionId(snapshot))
+
+  const lastSnapshot = useRef(snapshot)
+  const mounted = useRef(true)
+  const [web] = useState(() => detectPlatform() !== 'tauri')
+  const syncSnapshot = useCallback((settled?: SessionSnapshotV2 | null) => {
+    const saved = loadSession()
+    if (!settled && JSON.stringify(lastSnapshot.current) === JSON.stringify(saved)) return
+    const next = settled ?? saved
+    const previous = lastSnapshot.current
+    lastSnapshot.current = saved
+    const savedSettings = loadSettings()
+    const phaseSettings = next?.phaseSettings ?? savedSettings
+    const nextMode = next?.mode ?? 'focus'
+    const deadline = next?.running ? next.endTs : null
+    const remaining = deadline !== null ? Math.max(0, deadline - Date.now())
+      : next?.remainingMs ?? durationOf(phaseSettings, nextMode)
+    if (next?.id !== previous?.id || next?.running !== previous?.running) {
+      // Only a tab that saw the live transition may take over its delayed start.
+      const warmTransition = previous?.running && previous.mode !== nextMode
+      setAutoStartId(warmTransition && !next?.running && next?.id && AUTO_START_ID.test(next.id) ? next.id : null)
+    }
+    settingsRef.current = phaseSettings
+    sessionIdRef.current = sessionId(next)
+    endTsRef.current = deadline
+    runningRef.current = deadline !== null
+    remainingRef.current = remaining
+    modeRef.current = nextMode
+    roundRef.current = next?.round ?? 0
+    taskRef.current = next?.task ?? ''
+    checklistRef.current = next?.checklist ?? []
+    taskDoneRef.current = next?.taskDone ?? false
+    setSettings(phaseSettings)
+    setRunning(runningRef.current)
+    setRemainingMs(remaining)
+    setMode(nextMode)
+    setRound(roundRef.current)
+    setTaskState(taskRef.current)
+    setChecklistState(checklistRef.current)
+    setTaskDone(taskDoneRef.current)
+  }, [])
+
+  // Keep the lock only for the synchronous read/change/write. Closing a tab
+  // releases its requests; another open tab can perform the next transition.
+  const transact = useCallback((change: () => void): void | Promise<void> => {
+    const run = () => {
+      if (!mounted.current) return
+      if (web) syncSnapshot()
+      change()
+    }
+    if (!web) return run()
+    let acquired = false
+    const handleDenied = (error: unknown) => {
+      // Privacy settings can deny the lock manager even on a secure origin.
+      if (acquired || !(error instanceof DOMException) || error.name !== 'SecurityError') throw error
+      run()
+    }
+    try {
+      if (navigator.locks) {
+        return navigator.locks.request('focus-flow:timer', () => {
+          acquired = true
+          run()
+        }).catch(handleDenied)
+      }
+    } catch (error) {
+      handleDenied(error)
+      return
+    }
+    run()
+  }, [web, syncSnapshot])
 
   useEffect(() => {
-    const changed = (event: Event) => {
-      if (!isRemoteWrite()) return
-      const key = (event as CustomEvent).detail
-      if (key === 'ff2_session') {
-        const local = loadSession()
-        if (local) {
-          taskRef.current = local.task; setTaskState(local.task)
-          taskDoneRef.current = local.taskDone; setTaskDone(local.taskDone)
-          checklistRef.current = local.checklist ?? []; setChecklistState(checklistRef.current)
-        }
-      }
-      if (key === 'ff2_stats') {const next = loadStats(); statsRef.current = next; setStats(next)}
-      if (key === 'ff2_settings') {
-        const next = loadSettings()
-        if (runningRef.current || remainingRef.current !== durationOf(settingsRef.current, modeRef.current)) {
-          pendingRemoteSettings.current = next
-          // Upgrade older snapshots before a restart can pick up remote durations.
-          saveSession({id: sessionIdRef.current ?? undefined, phaseSettings: settingsRef.current, mode: modeRef.current, round: roundRef.current, running: runningRef.current, endTs: endTsRef.current, remainingMs: remainingRef.current, task: taskRef.current, taskDone: taskDoneRef.current, checklist: checklistRef.current})
-        }
-        else {
-          pendingRemoteSettings.current = null
-          settingsRef.current = next; setSettings(next)
-          const remaining = durationOf(next, modeRef.current)
-          remainingRef.current = remaining; setRemainingMs(remaining)
-          saveSession({id: sessionIdRef.current ?? undefined, phaseSettings: next, mode: modeRef.current, round: roundRef.current, running: false, endTs: null, remainingMs: remaining, task: taskRef.current, taskDone: taskDoneRef.current, checklist: checklistRef.current})
-        }
-      }
-      if (key === 'ff2_goals') {const next = loadGoals(); goalsRef.current = next; setGoals(next)}
-      // Keep this device's running/paused timer, deadline and active task unchanged.
-    }
-    window.addEventListener('focus-flow:storage', changed)
-    return () => window.removeEventListener('focus-flow:storage', changed)
+    mounted.current = true
+    return () => { mounted.current = false }
   }, [])
 
   const triggerWebhook = useCallback(
@@ -215,29 +229,54 @@ export function useTimerEngine(): TimerEngine {
 
   const totalMs = useMemo(() => durationOfMode(settings, mode), [settings, mode])
 
-  const persist = useCallback(
-    (next: { running: boolean; remainingMs: number; endTs: number | null }) => {
-      saveSession({
-        id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-        mode: modeRef.current,
-        round: roundRef.current,
-        running: next.running,
-        endTs: next.endTs,
-        remainingMs: next.remainingMs,
-        task: taskRef.current,
-        taskDone: taskDoneRef.current,
-        checklist: checklistRef.current,
-      })
-    },
-    [],
-  )
+  const persist = useCallback(() => {
+    saveSession({
+      id: sessionIdRef.current ?? undefined,
+      phaseSettings: settingsRef.current,
+      mode: modeRef.current,
+      round: roundRef.current,
+      running: runningRef.current,
+      endTs: endTsRef.current,
+      remainingMs: remainingRef.current,
+      task: taskRef.current,
+      taskDone: taskDoneRef.current,
+      checklist: checklistRef.current,
+    })
+    lastSnapshot.current = loadSession()
+  }, [])
 
-  const start = useCallback(() => {
-    if (runningRef.current) return
-    if (getNotificationPermission() === 'default') {
-      void requestNotificationPermission()
+  useEffect(() => {
+    const changed = (event: Event) => {
+      if (!isRemoteWrite()) return
+      const key = (event as CustomEvent).detail
+      if (key === 'ff2_session') {
+        const local = loadSession()
+        if (local) {
+          taskRef.current = local.task; setTaskState(local.task)
+          taskDoneRef.current = local.taskDone; setTaskDone(local.taskDone)
+          checklistRef.current = local.checklist ?? []; setChecklistState(checklistRef.current)
+        }
+      }
+      if (key === 'ff2_stats') setStats(loadStats())
+      if (key === 'ff2_settings') transact(() => {
+        const next = loadSettings()
+        if (!runningRef.current && remainingRef.current === durationOf(settingsRef.current, modeRef.current)) {
+          settingsRef.current = next
+          setSettings(next)
+          remainingRef.current = durationOf(next, modeRef.current)
+          setRemainingMs(remainingRef.current)
+        }
+        persist()
+      })
+      if (key === 'ff2_goals') {const next = loadGoals(); goalsRef.current = next; setGoals(next)}
+      // Keep this device's running/paused timer, deadline and active task unchanged.
     }
+    window.addEventListener('focus-flow:storage', changed)
+    return () => window.removeEventListener('focus-flow:storage', changed)
+  }, [transact, persist])
+
+  const startPhase = useCallback(() => {
+    if (runningRef.current) return
     const endTs = Date.now() + Math.max(1000, remainingRef.current)
     endTsRef.current = endTs
     remainingRef.current = endTs - Date.now()
@@ -246,14 +285,22 @@ export function useTimerEngine(): TimerEngine {
     setRunning(true)
     runningRef.current = true
     setRemainingMs(endTs - Date.now())
-    if (!sessionIdRef.current) {
+    if (sessionIdRef.current && AUTO_START_ID.test(sessionIdRef.current)) {
+      sessionIdRef.current = sessionIdRef.current.slice('auto_'.length)
+    } else if (!sessionIdRef.current) {
       sessionIdRef.current = crypto.randomUUID()
     }
-    persist({ running: true, remainingMs: endTs - Date.now(), endTs })
+    setAutoStartId(null)
+    persist()
     triggerWebhook('start', sessionIdRef.current)
   }, [persist, triggerWebhook])
 
-  const pause = useCallback(() => {
+  const start = useCallback(() => {
+    if (getNotificationPermission() === 'default') void requestNotificationPermission()
+    transact(startPhase)
+  }, [transact, startPhase])
+
+  const pause = useCallback(() => void transact(() => {
     if (!runningRef.current) return
     const remaining = Math.max(0, (endTsRef.current ?? Date.now()) - Date.now())
     endTsRef.current = null
@@ -261,9 +308,9 @@ export function useTimerEngine(): TimerEngine {
     runningRef.current = false
     setRemainingMs(remaining)
     remainingRef.current = remaining
-    persist({ running: false, remainingMs: remaining, endTs: null })
+    persist()
     triggerWebhook('pause', sessionIdRef.current ?? undefined)
-  }, [persist, triggerWebhook])
+  }), [transact, persist, triggerWebhook])
 
   /** Fires when the countdown reaches zero: chime, stats, phase advance. */
   const complete = useCallback(() => {
@@ -274,7 +321,8 @@ export function useTimerEngine(): TimerEngine {
 
     if (currentMode === 'focus') {
       const todayKey = new Date().toDateString()
-      const prevTodayMinutes = statsRef.current.history[todayKey] ?? 0
+      const currentStats = loadStats()
+      const prevTodayMinutes = currentStats.history[todayKey] ?? 0
       const completedAt = endTsRef.current ?? Date.now()
       const result = FocusStore.recordSession({
         id: currentSessionId,
@@ -282,10 +330,9 @@ export function useTimerEngine(): TimerEngine {
         minutes: currentSettings.focus,
         task: taskRef.current.trim() !== '' ? taskRef.current.trim() : null,
         checklist: checklistRef.current.length > 0 ? [...checklistRef.current] : undefined,
-      }, statsRef.current)
+      }, currentStats)
       const nextStats = result.stats
       setStats(nextStats)
-      statsRef.current = nextStats
 
       if (taskRef.current.trim() !== '') {
         setTaskDone(true)
@@ -324,7 +371,7 @@ export function useTimerEngine(): TimerEngine {
     const finishedKind: 'focus' | 'break' = currentMode === 'focus' ? 'focus' : 'break'
     setLastEvent({ kind: finishedKind, at: Date.now() })
 
-    applyPendingSettings()
+    loadNextPhaseSettings()
     const { nextMode, nextRound } = calculateNextPhase(currentMode, roundRef.current, settingsRef.current.rounds)
     roundRef.current = nextRound
     setRound(nextRound)
@@ -337,135 +384,96 @@ export function useTimerEngine(): TimerEngine {
     setRemainingMs(nextRemaining)
     remainingRef.current = nextRemaining
     endTsRef.current = null
-    persist({ running: false, remainingMs: nextRemaining, endTs: null })
+    // Reserve the upcoming session ID so another live tab can start it if the
+    // finishing tab closes. Reset and manual start invalidate the reservation.
+    const reservedId = settingsRef.current.autoStart ? `auto_${crypto.randomUUID()}` : null
+    sessionIdRef.current = reservedId
+    setAutoStartId(reservedId)
+    persist()
+  }, [persist, triggerWebhook, loadNextPhaseSettings])
 
-    if (settingsRef.current.autoStart) {
-      // Start the next phase after a beat so the completion state is visible.
-      autoStartTimer.current = window.setTimeout(() => {
-        autoStartTimer.current = null
-        if (!runningRef.current) start()
-      }, 1200)
-    }
-  }, [persist, start, triggerWebhook, applyPendingSettings])
+  useEffect(() => {
+    if (!autoStartId) return
+    const timeout = window.setTimeout(() => {
+      transact(() => {
+        if (!runningRef.current && sessionIdRef.current === autoStartId) startPhase()
+      })
+    }, 1200)
+    return () => window.clearTimeout(timeout)
+  }, [autoStartId, transact, startPhase])
 
-  // Heartbeat only redraws; the wall-clock deadline owns elapsed time.
+  const finishDue = useCallback((wake: boolean) => {
+    const id = sessionIdRef.current
+    const deadline = endTsRef.current
+    transact(() => {
+      if (!runningRef.current || deadline === null || deadline !== endTsRef.current || id !== sessionIdRef.current || deadline > Date.now()) return
+      if (wake && modeRef.current === 'focus') setWakeNotice(translate(loadLang() ?? systemLang(), 'wakeReconciled'))
+      complete()
+    })
+  }, [transact, complete])
+
   useEffect(() => {
     if (!running) return
     const ticker = createTimerTicker(() => {
-      const endTs = endTsRef.current
-      if (endTs === null) return
-      const remaining = endTs - Date.now()
+      if (endTsRef.current === null) return
+      const remaining = endTsRef.current - Date.now()
       if (remaining <= 0) {
-        setRemainingMs(0)
-        remainingRef.current = 0
-        setRunning(false)
-        runningRef.current = false
-        ticker.stop()
-        complete()
-        return
+        finishDue(false)
+      } else {
+        remainingRef.current = remaining
+        setRemainingMs(remaining)
       }
-      setRemainingMs(remaining)
-      remainingRef.current = remaining
     })
-
     ticker.start(TICK_MS)
-    return () => {
-      ticker.stop()
-    }
-  }, [running, complete])
+    return () => ticker.stop()
+  }, [running, finishDue])
 
-  // Sleep / Tab wake detection
   useEffect(() => {
-    const handleWakeCheck = (): void => {
-      const now = Date.now()
-      // Deadline passed in memory while tab was asleep or hidden
-      if (runningRef.current && endTsRef.current !== null && endTsRef.current <= now) {
-        if (modeRef.current === 'focus') {
-          const lang = loadLang() ?? systemLang()
-          setWakeNotice(
-            translate(lang, 'wakeReconciled'),
-          )
-        }
-        setRemainingMs(0)
-        remainingRef.current = 0
-        setRunning(false)
-        runningRef.current = false
-        complete()
-        return
-      }
+    // Cold start settles an expired phase silently, leaving the next phase idle.
+    transact(() => {
+      const current = loadSession()
+      if (!current?.running || current.endTs === null || current.endTs > Date.now()) return
+      const result = reconcileExpiredSession(current, loadSettings(), loadStats(), Date.now(), loadLang() ?? systemLang())
+      // Preserve the recovered in-memory phase even if web storage is full.
+      syncSnapshot(result.newSnapshot)
+      setStats(result.newStats)
+      setWakeNotice(result.notice)
+    })
+  }, [transact, syncSnapshot])
 
-      // Reconcile persisted snapshot if tab woke with stale state
-      const snap = loadSession()
-      if (snap?.running === true && snap.endTs !== null && snap.endTs <= now) {
-        applyPendingSettings()
-        const lang = loadLang() ?? systemLang()
-        const reconciliation = reconcileExpiredSession(
-          snap,
-          settingsRef.current,
-          statsRef.current,
-          now,
-          lang,
-        )
-        if (reconciliation.reconciled) {
-          setMode(reconciliation.newMode as Mode)
-          modeRef.current = reconciliation.newMode as Mode
-          setRound(reconciliation.newRound)
-          roundRef.current = reconciliation.newRound
-          setStats(reconciliation.newStats)
-          statsRef.current = reconciliation.newStats
-          setRunning(false)
-          runningRef.current = false
-          endTsRef.current = null
-          const nextRemaining = durationOf(settingsRef.current, reconciliation.newMode as Mode)
-          setRemainingMs(nextRemaining)
-          remainingRef.current = nextRemaining
-          if (reconciliation.notice) {
-            setWakeNotice(reconciliation.notice)
-          }
-        }
+  useEffect(() => {
+    const wake = () => {
+      if (web) syncSnapshot()
+      if (endTsRef.current !== null && endTsRef.current <= Date.now()) finishDue(true)
+    }
+    const visible = () => { if (document.visibilityState === 'visible') wake() }
+    const storage = (event: StorageEvent) => {
+      if (!web || (event.storageArea && event.storageArea !== localStorage)) return
+      if (event.key === null || event.key === 'ff2_session') syncSnapshot()
+      if (event.key === null || event.key === 'ff2_stats') {
+        setStats(loadStats())
+      }
+      if (event.key === null || event.key === 'ff2_goals') {
+        goalsRef.current = loadGoals()
+        setGoals(goalsRef.current)
       }
     }
-
-    const onVisibilityChange = (): void => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        handleWakeCheck()
-      }
-    }
-
-    const onFocus = (): void => {
-      handleWakeCheck()
-    }
-
-    const onPageShow = (): void => {
-      handleWakeCheck()
-    }
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('focus', onFocus)
-      window.addEventListener('pageshow', onPageShow)
-    }
-
+    window.addEventListener('storage', storage)
+    window.addEventListener('focus', wake)
+    window.addEventListener('pageshow', wake)
+    document.addEventListener('visibilitychange', visible)
     return () => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('focus', onFocus)
-        window.removeEventListener('pageshow', onPageShow)
-      }
+      window.removeEventListener('storage', storage)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('pageshow', wake)
+      document.removeEventListener('visibilitychange', visible)
     }
-  }, [complete, applyPendingSettings])
+  }, [web, syncSnapshot, finishDue])
 
-  const reset = useCallback(() => {
-    if (autoStartTimer.current !== null) {
-      window.clearTimeout(autoStartTimer.current)
-      autoStartTimer.current = null
-    }
+  const reset = useCallback(() => void transact(() => {
+    setAutoStartId(null)
     sessionIdRef.current = null
-    applyPendingSettings()
+    loadNextPhaseSettings()
     const next = durationOf(settingsRef.current, modeRef.current)
     endTsRef.current = null
     setRunning(false)
@@ -474,17 +482,15 @@ export function useTimerEngine(): TimerEngine {
     remainingRef.current = next
     setTaskDone(false)
     taskDoneRef.current = false
-    persist({ running: false, remainingMs: next, endTs: null })
-  }, [persist, applyPendingSettings])
+    persist()
+  }), [transact, persist, loadNextPhaseSettings])
 
   const switchMode = useCallback(
-    (nextMode: Mode) => {
+    (nextMode: Mode) => void transact(() => {
       if (nextMode === modeRef.current && !runningRef.current) return
-      applyPendingSettings()
-      if (autoStartTimer.current !== null) {
-        window.clearTimeout(autoStartTimer.current)
-        autoStartTimer.current = null
-      }
+      loadNextPhaseSettings()
+      setAutoStartId(null)
+      sessionIdRef.current = null
       if (nextMode === 'focus' && roundRef.current >= settingsRef.current.rounds) {
         roundRef.current = 0
         setRound(0)
@@ -499,27 +505,28 @@ export function useTimerEngine(): TimerEngine {
       remainingRef.current = next
       setTaskDone(false)
       taskDoneRef.current = false
-      persist({ running: false, remainingMs: next, endTs: null })
-    },
-    [persist, applyPendingSettings],
+      persist()
+    }),
+    [transact, persist, loadNextPhaseSettings],
   )
 
-  const skip = useCallback(() => {
-    if (autoStartTimer.current !== null) { window.clearTimeout(autoStartTimer.current); autoStartTimer.current = null }
+  const skip = useCallback(() => void transact(() => {
+    setAutoStartId(null)
     sessionIdRef.current = null
-    applyPendingSettings()
+    loadNextPhaseSettings()
     const { nextMode, nextRound } = calculateNextPhase(modeRef.current, roundRef.current, settingsRef.current.rounds)
     modeRef.current = nextMode; roundRef.current = nextRound
     setMode(nextMode); setRound(nextRound)
     const remaining = durationOf(settingsRef.current, nextMode)
     endTsRef.current = null; runningRef.current = false; remainingRef.current = remaining
     setRunning(false); setRemainingMs(remaining); setTaskDone(false); taskDoneRef.current = false
-    persist({running: false, remainingMs: remaining, endTs: null})
-  }, [persist, applyPendingSettings])
+    persist()
+  }), [transact, persist, loadNextPhaseSettings])
 
   const updateSettings = useCallback(
-    (next: Settings) => {
-      pendingRemoteSettings.current = null
+    (next: Settings) => transact(() => {
+      setAutoStartId(null)
+      sessionIdRef.current = null
       setSettings(next)
       settingsRef.current = next
       saveSettings(next)
@@ -530,109 +537,61 @@ export function useTimerEngine(): TimerEngine {
       runningRef.current = false
       setRemainingMs(nextRemaining)
       remainingRef.current = nextRemaining
-      persist({ running: false, remainingMs: nextRemaining, endTs: null })
-    },
-    [persist],
+      persist()
+    }),
+    [transact, persist],
   )
 
+  const editPrivateContent = useCallback((edit: () => void) => {
+    const uid = loadLastSyncedUid()
+    const project = loadLastSyncedProjectId()
+    transact(() => {
+      if (uid === loadLastSyncedUid() && project === loadLastSyncedProjectId()) edit()
+      else setTaskState(taskRef.current)
+    })
+  }, [transact])
+
+  const latestTaskEdit = useRef(0)
   const setTask = useCallback((value: string) => {
     const trimmed = value.slice(0, 200)
+    const edit = ++latestTaskEdit.current
+    // React's controlled input must echo the keystroke during its change event.
     setTaskState(trimmed)
-    taskRef.current = trimmed
-    saveSession({
-      id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-      mode: modeRef.current,
-      round: roundRef.current,
-      running: runningRef.current,
-      endTs: endTsRef.current,
-      remainingMs: remainingRef.current,
-      task: trimmed,
-      taskDone: taskDoneRef.current,
-      checklist: checklistRef.current,
+    editPrivateContent(() => {
+      if (latestTaskEdit.current !== edit) return
+      taskRef.current = trimmed
+      setTaskState(trimmed)
+      persist()
     })
-  }, [])
+  }, [editPrivateContent, persist])
+
+  const editChecklist = useCallback((edit: (items: ChecklistItem[]) => ChecklistItem[]) => {
+    editPrivateContent(() => {
+      const next = edit(checklistRef.current)
+      setChecklistState(next)
+      checklistRef.current = next
+      persist()
+    })
+  }, [editPrivateContent, persist])
 
   const setChecklist = useCallback((items: ChecklistItem[]) => {
-    const sanitized = (isChecklist(items) ?? []).slice(0, 3)
-    setChecklistState(sanitized)
-    checklistRef.current = sanitized
-    saveSession({
-      id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-      mode: modeRef.current,
-      round: roundRef.current,
-      running: runningRef.current,
-      endTs: endTsRef.current,
-      remainingMs: remainingRef.current,
-      task: taskRef.current,
-      taskDone: taskDoneRef.current,
-      checklist: sanitized,
-    })
-  }, [])
+    editChecklist(() => (isChecklist(items) ?? []).slice(0, 3))
+  }, [editChecklist])
 
   const addChecklistItem = useCallback((text: string) => {
     const trimmed = text.trim().slice(0, 140)
-    if (!trimmed || checklistRef.current.length >= 3) return
-    const item: ChecklistItem = {
-      id: `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      text: trimmed,
-      completed: false,
-    }
-    const next = [...checklistRef.current, item]
-    checklistRef.current = next
-    setChecklistState(next)
-    saveSession({
-      id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-      mode: modeRef.current,
-      round: roundRef.current,
-      running: runningRef.current,
-      endTs: endTsRef.current,
-      remainingMs: remainingRef.current,
-      task: taskRef.current,
-      taskDone: taskDoneRef.current,
-      checklist: next,
-    })
-  }, [])
+    if (!trimmed) return
+    const item = { id: `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, text: trimmed, completed: false }
+    editChecklist(items => items.length < 3 ? [...items, item] : items)
+  }, [editChecklist])
 
   const toggleChecklistItem = useCallback((id: string) => {
-    const next = checklistRef.current.map((item) =>
-      item.id === id ? { ...item, completed: !item.completed } : item,
-    )
-    checklistRef.current = next
-    setChecklistState(next)
-    saveSession({
-      id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-      mode: modeRef.current,
-      round: roundRef.current,
-      running: runningRef.current,
-      endTs: endTsRef.current,
-      remainingMs: remainingRef.current,
-      task: taskRef.current,
-      taskDone: taskDoneRef.current,
-      checklist: next,
-    })
-  }, [])
+    editChecklist(items => items.map(item => item.id === id ? { ...item, completed: !item.completed } : item))
+  }, [editChecklist])
 
   const removeChecklistItem = useCallback((id: string) => {
-    const next = checklistRef.current.filter((item) => item.id !== id)
-    checklistRef.current = next
-    setChecklistState(next)
-    saveSession({
-      id: sessionIdRef.current ?? undefined,
-        phaseSettings: settingsRef.current,
-      mode: modeRef.current,
-      round: roundRef.current,
-      running: runningRef.current,
-      endTs: endTsRef.current,
-      remainingMs: remainingRef.current,
-      task: taskRef.current,
-      taskDone: taskDoneRef.current,
-      checklist: next,
-    })
-  }, [])
+    editChecklist(items => items.filter(item => item.id !== id))
+  }, [editChecklist])
 
   const updateGoals = useCallback((next: GoalSettings) => {
     setGoals(next)
@@ -647,7 +606,6 @@ export function useTimerEngine(): TimerEngine {
 
   useEffect(() => {
     return () => {
-      if (autoStartTimer.current !== null) window.clearTimeout(autoStartTimer.current)
       if (celebrationTimer.current !== null) window.clearTimeout(celebrationTimer.current)
       audio.dispose()
     }
@@ -656,12 +614,6 @@ export function useTimerEngine(): TimerEngine {
   const refreshStats = useCallback(() => {
     const loaded = loadStats()
     setStats(loaded)
-    statsRef.current = loaded
-  }, [])
-
-  const setStatsCallback = useCallback((next: StatsV2) => {
-    setStats(next)
-    statsRef.current = next
   }, [])
 
   const dismissWakeNotice = useCallback((): void => {
@@ -696,7 +648,7 @@ export function useTimerEngine(): TimerEngine {
     updateGoals,
     goalCelebration,
     refreshStats,
-    setStats: setStatsCallback,
+    setStats,
     wakeNotice,
     dismissWakeNotice,
   }
