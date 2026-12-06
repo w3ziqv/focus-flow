@@ -35,7 +35,9 @@ export function clearObsoletePause(key: string): void {
 }
 
 /** Called under the same lock as start, wake, completion and session edits. */
-export function settlePendingPause(current: SessionSnapshotV2 | null) {
+export function settlePendingPause(
+  current: SessionSnapshotV2 | null,
+): { snapshot: SessionSnapshotV2; persisted: boolean } | null {
   const key = pauseKey(current)
   if (!key || !current || current.endTs === null) return null
   let value: string | null
