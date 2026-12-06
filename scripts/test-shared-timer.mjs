@@ -34,14 +34,23 @@ export async function testSharedTimer(browser, url) {
     const second = await context.newPage()
     await second.goto(url)
     await context.clock.setFixedTime(new Date(startTime + 10_000))
+    // Hold the origin lock so the page reloads before its pause can acquire it.
+    await first.evaluate(() => new Promise(resolve => {
+      void navigator.locks.request('focus-flow:timer', () => new Promise(release => {
+        window.releaseTimerLock = release
+        resolve()
+      }))
+    }))
     await button(second, 'Pause').click()
+    await context.clock.setFixedTime(new Date(initial.endTs + 1_000))
+    await second.reload()
+    await first.evaluate(() => window.releaseTimerLock())
     await button(second, 'Start').waitFor()
     const paused = await snapshot(second)
     assert.equal(paused.running, false)
     assert.equal(paused.remainingMs, 50_000)
     assert.equal(paused.id, initial.id)
 
-    await context.clock.setFixedTime(new Date(initial.endTs + 1_000))
     await wake(first)
     await button(first, 'Start').waitFor()
     assert.deepEqual(await credits(first), { ids: [], minutes: 0 }, 'The old deadline must not credit a paused session')

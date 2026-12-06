@@ -16,6 +16,9 @@ import {
   saveSession,
   saveSettings,
 } from './storage'
+import {
+  PENDING_PAUSE_PREFIX, clearObsoletePause, recordPendingPause, sessionId, settlePendingPause,
+} from './timerPause'
 import { detectPlatform } from './platform'
 import { isRemoteWrite } from './sync/outbox'
 import { FocusStore } from './store'
@@ -69,10 +72,6 @@ const AUTO_START_ID = /^auto_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 import { calculateNextPhase, durationOfMode } from './timerCore'
 const durationOf = durationOfMode
 
-function sessionId(snapshot: SessionSnapshotV2 | null): string | null {
-  return snapshot?.id ?? (snapshot?.running && snapshot.endTs !== null ? `wake_${snapshot.endTs.toString(36)}` : null)
-}
-
 export function useTimerEngine(): TimerEngine {
   const [snapshot] = useState(loadSession)
   const [settings, setSettings] = useState<Settings>(() => snapshot?.phaseSettings ?? loadSettings())
@@ -120,8 +119,7 @@ export function useTimerEngine(): TimerEngine {
   const lastSnapshot = useRef(snapshot)
   const mounted = useRef(true)
   const [web] = useState(() => detectPlatform() !== 'tauri')
-  const syncSnapshot = useCallback((settled?: SessionSnapshotV2 | null) => {
-    const saved = loadSession()
+  const syncSnapshot = useCallback((settled?: SessionSnapshotV2 | null, saved = loadSession()) => {
     if (!settled && JSON.stringify(lastSnapshot.current) === JSON.stringify(saved)) return
     const next = settled ?? saved
     const previous = lastSnapshot.current
@@ -155,40 +153,6 @@ export function useTimerEngine(): TimerEngine {
     setTaskState(taskRef.current)
     setChecklistState(checklistRef.current)
     setTaskDone(taskDoneRef.current)
-  }, [])
-
-  // Keep the lock only for the synchronous read/change/write. Closing a tab
-  // releases its requests; another open tab can perform the next transition.
-  const transact = useCallback((change: () => void): void | Promise<void> => {
-    const run = () => {
-      if (!mounted.current) return
-      if (web) syncSnapshot()
-      change()
-    }
-    if (!web) return run()
-    let acquired = false
-    const handleDenied = (error: unknown) => {
-      // Privacy settings can deny the lock manager even on a secure origin.
-      if (acquired || !(error instanceof DOMException) || error.name !== 'SecurityError') throw error
-      run()
-    }
-    try {
-      if (navigator.locks) {
-        return navigator.locks.request('focus-flow:timer', () => {
-          acquired = true
-          run()
-        }).catch(handleDenied)
-      }
-    } catch (error) {
-      handleDenied(error)
-      return
-    }
-    run()
-  }, [web, syncSnapshot])
-
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
   }, [])
 
   const triggerWebhook = useCallback(
@@ -226,6 +190,49 @@ export function useTimerEngine(): TimerEngine {
     },
     [],
   )
+
+  // Keep the lock only for the synchronous read/change/write. Closing a tab
+  // releases its requests; another open tab can perform the next transition.
+  const transact = useCallback((change: () => void): void | Promise<void> => {
+    const run = () => {
+      if (!mounted.current) return
+      if (web) {
+        const saved = loadSession()
+        const paused = settlePendingPause(saved)
+        if (paused) {
+          syncSnapshot(paused.snapshot, paused.persisted ? paused.snapshot : saved)
+          if (paused.persisted) triggerWebhook('pause', paused.snapshot.id, paused.snapshot.mode)
+        } else {
+          syncSnapshot(undefined, saved)
+        }
+      }
+      change()
+    }
+    if (!web) return run()
+    let acquired = false
+    const handleDenied = (error: unknown) => {
+      // Privacy settings can deny the lock manager even on a secure origin.
+      if (acquired || !(error instanceof DOMException) || error.name !== 'SecurityError') throw error
+      run()
+    }
+    try {
+      if (navigator.locks) {
+        return navigator.locks.request('focus-flow:timer', () => {
+          acquired = true
+          run()
+        }).catch(handleDenied)
+      }
+    } catch (error) {
+      handleDenied(error)
+      return
+    }
+    run()
+  }, [web, syncSnapshot, triggerWebhook])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const totalMs = useMemo(() => durationOfMode(settings, mode), [settings, mode])
 
@@ -300,17 +307,29 @@ export function useTimerEngine(): TimerEngine {
     transact(startPhase)
   }, [transact, startPhase])
 
-  const pause = useCallback(() => void transact(() => {
-    if (!runningRef.current) return
-    const remaining = Math.max(0, (endTsRef.current ?? Date.now()) - Date.now())
-    endTsRef.current = null
-    setRunning(false)
-    runningRef.current = false
-    setRemainingMs(remaining)
-    remainingRef.current = remaining
-    persist()
-    triggerWebhook('pause', sessionIdRef.current ?? undefined)
-  }), [transact, persist, triggerWebhook])
+  const pause = useCallback(() => {
+    const id = sessionIdRef.current
+    const deadline = endTsRef.current
+    if (!runningRef.current || deadline === null) return
+    const at = Date.now()
+    // Navigation can discard a queued Web Lock request before its callback runs.
+    const key = web && id ? recordPendingPause(id, deadline, at) : null
+    if (key) {
+      void transact(() => clearObsoletePause(key))
+      return
+    }
+    void transact(() => {
+      if (!runningRef.current || sessionIdRef.current !== id || endTsRef.current !== deadline) return
+      const remaining = Math.max(0, deadline - at)
+      endTsRef.current = null
+      setRunning(false)
+      runningRef.current = false
+      setRemainingMs(remaining)
+      remainingRef.current = remaining
+      persist()
+      triggerWebhook('pause', id ?? undefined)
+    })
+  }, [web, transact, persist, triggerWebhook])
 
   /** Fires when the countdown reaches zero: chime, stats, phase advance. */
   const complete = useCallback(() => {
@@ -432,7 +451,7 @@ export function useTimerEngine(): TimerEngine {
     // Cold start settles an expired phase silently, leaving the next phase idle.
     transact(() => {
       const current = loadSession()
-      if (!current?.running || current.endTs === null || current.endTs > Date.now()) return
+      if (!runningRef.current || !current?.running || current.endTs === null || current.endTs > Date.now()) return
       const result = reconcileExpiredSession(current, loadSettings(), loadStats(), Date.now(), loadLang() ?? systemLang())
       // Preserve the recovered in-memory phase even if web storage is full.
       syncSnapshot(result.newSnapshot)
@@ -449,6 +468,10 @@ export function useTimerEngine(): TimerEngine {
     const visible = () => { if (document.visibilityState === 'visible') wake() }
     const storage = (event: StorageEvent) => {
       if (!web || (event.storageArea && event.storageArea !== localStorage)) return
+      const key = event.key
+      if (key?.startsWith(PENDING_PAUSE_PREFIX) && event.newValue !== null) {
+        void transact(() => clearObsoletePause(key))
+      }
       if (event.key === null || event.key === 'ff2_session') syncSnapshot()
       if (event.key === null || event.key === 'ff2_stats') {
         setStats(loadStats())
@@ -468,7 +491,7 @@ export function useTimerEngine(): TimerEngine {
       window.removeEventListener('pageshow', wake)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [web, syncSnapshot, finishDue])
+  }, [web, syncSnapshot, finishDue, transact])
 
   const reset = useCallback(() => void transact(() => {
     setAutoStartId(null)

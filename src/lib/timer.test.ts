@@ -18,6 +18,40 @@ beforeEach(() => {
 })
 
 describe('useTimerEngine', () => {
+  it.each([false, true])('recovers a queued pause after reload without stopping a newer run (replaced=%s)', replaced => {
+    const deadline = Date.now() + MIN
+    const running = {
+      mode: 'focus' as const, round: 0, running: true, endTs: deadline, remainingMs: MIN,
+      task: 'Original task', taskDone: false,
+    }
+    saveSession(running)
+    const queue: Array<() => void> = []
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: (_: string, run: () => void) => { queue.push(run); return Promise.resolve() },
+    } })
+    try {
+      const first = renderHook(() => useTimerEngine())
+      act(() => { queue.splice(0).forEach(run => run()) })
+      act(() => vi.advanceTimersByTime(10_000))
+      act(() => first.result.current.pause())
+      first.unmount()
+      queue.length = 0 // The browser discarded the unloaded document's request.
+      if (replaced) saveSession({ ...running, id: 'later-run', endTs: deadline + MIN })
+      vi.setSystemTime(deadline + 1)
+      const next = renderHook(() => useTimerEngine())
+      act(() => { queue.splice(0).forEach(run => run()) })
+      expect(next.result.current.running).toBe(replaced)
+      expect(next.result.current.mode).toBe('focus')
+      if (replaced) expect(loadSession()?.id).toBe('later-run')
+      else expect(loadSession()).toMatchObject({ running: false, remainingMs: 50_000, id: `wake_${deadline.toString(36)}` })
+      expect(loadSessions()).toHaveLength(0)
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
   it.each(['pageshow', 'tick'])('honors a pause from another tab before a stale %s can complete', wake => {
     const { result } = renderHook(() => useTimerEngine())
     act(() => result.current.updateSettings(fastSettings()))

@@ -973,8 +973,8 @@ export function loadSession(): SessionSnapshotV2 | null {
   return read<SessionSnapshotV2>(SESSION_KEY, isSnapshot)
 }
 
-export function saveSession(snapshot: SessionSnapshotV2): void {
-  write(SESSION_KEY, snapshot)
+export function saveSession(snapshot: SessionSnapshotV2): boolean {
+  return write(SESSION_KEY, snapshot)
 }
 
 export const DEFAULT_WEBHOOK_SETTINGS: WebhookSettings = {
