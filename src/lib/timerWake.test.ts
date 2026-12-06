@@ -67,6 +67,22 @@ describe('useTimerEngine: Cold-Start Wake & Webhook Integration', () => {
     expect(result.current.wakeNotice).toBeNull()
   })
 
+  it('advances the expired phase in memory when the replacement snapshot cannot be saved', () => {
+    const expired = { mode: 'focus' as const, round: 0, running: true, endTs: Date.now() - 1, remainingMs: 0, task: '', taskDone: false }
+    saveSession(expired)
+    const write = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'ff2_session') throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      write.call(this, key, value)
+    })
+    const { result } = renderHook(() => useTimerEngine())
+    expect(result.current.mode).toBe('short')
+    expect(result.current.running).toBe(false)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(loadSessions()).toHaveLength(1)
+    expect(result.current.lastEvent).toBeNull()
+  })
+
   it('surfaces Polish wake notice on cold mount when user language is pl', () => {
     const now = 1_700_000_000_000
     vi.setSystemTime(now)

@@ -34,6 +34,7 @@ try {
  for(let i=0;i<40;i++){await page.getByRole('button',{name:'Start',exact:true}).click();await page.getByRole('button',{name:'Pause',exact:true}).click()}
  console.log('PASS: 40 start/pause cycles with audio')
  await page.getByRole('button',{name:'Start',exact:true}).click()
+ await page.getByRole('button',{name:'Pause',exact:true}).waitFor()
  const deadline=await page.evaluate(()=>JSON.parse(localStorage.getItem('ff2_session')))
  for(let i=0;i<30;i++){
   await page.getByRole('button',{name:'Statistics',exact:true}).click()

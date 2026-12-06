@@ -10,7 +10,7 @@ export interface TimerSettingsModalProps {
   open: boolean
   settings: Settings
   goals: GoalSettings
-  onSave: (settings: Settings, goals?: GoalSettings) => void
+  onSave: (settings?: Settings, goals?: GoalSettings) => void | Promise<void>
   onClose: () => void
 }
 
@@ -30,16 +30,17 @@ export function TimerSettingsModal({
   const { t } = useI18n()
   const [draft, setDraft] = useState<Settings>(settings)
   const [goalDraft, setGoalDraft] = useState<GoalSettings>(goals)
-  const [wasOpen, setWasOpen] = useState<boolean>(false)
-  const panelRef = useRef<HTMLDivElement>(null)
+  const [initial, setInitial] = useState<{ settings: Settings; goals: GoalSettings } | null>(null)
+  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'failed'>('idle')
+  const panelRef = useRef<HTMLFieldSetElement>(null)
 
-  if (open && !wasOpen) {
-    setWasOpen(true)
+  if (open && !initial) {
+    setInitial({ settings, goals })
     setDraft(settings)
     setGoalDraft(goals)
   }
-  if (!open && wasOpen) {
-    setWasOpen(false)
+  if (!open && initial) {
+    setInitial(null)
   }
 
   useEffect(() => {
@@ -49,7 +50,7 @@ export function TimerSettingsModal({
     }
   }, [open])
 
-  if (!open) return null
+  if (!open || !initial) return null
 
   const numberField = (key: 'focus' | 'short' | 'long' | 'rounds', label: string, min: number, max: number): React.JSX.Element => {
     const bump = (delta: number): void => {
@@ -121,15 +122,34 @@ export function TimerSettingsModal({
     }
   }
 
-  const handleSave = (): void => {
+  const handleSave = async (): Promise<void> => {
+    const panel = panelRef.current
+    if (!panel || saveState === 'pending') return
     const finalSettings = clampDraft()
-    const finalGoals = clampGoal()
-    onSave(finalSettings, finalGoals)
+    // Sync can update the settings while this draft is open.
+    const phaseChanged = (Object.keys(finalSettings) as (keyof Settings)[])
+      .some(key => finalSettings[key] !== initial.settings[key])
+    const goalChanged = goalDraft.enabled !== initial.goals.enabled
+      || goalDraft.dailyTargetMinutes !== initial.goals.dailyTargetMinutes
+    try {
+      const pending = onSave(phaseChanged ? finalSettings : undefined, goalChanged ? clampGoal() : undefined)
+      if (pending) {
+        setSaveState('pending')
+        await pending
+      }
+    } catch {
+      if (panelRef.current === panel) setSaveState('failed')
+      return
+    }
+    // A dismissed form's write can finish after a different dialog is opened.
+    if (panelRef.current !== panel) return
+    setSaveState('idle')
+    if (!panel.closest('[inert]')) onClose()
   }
 
   return (
     <Modal open={open} onClose={onClose} title={t('settings.timer')}>
-      <div ref={panelRef} className="flex flex-col gap-4">
+      <fieldset ref={panelRef} disabled={saveState === 'pending'} aria-busy={saveState === 'pending'} className="flex flex-col gap-4">
         {numberField('focus', t('settings.focus'), 1, 120)}
         {numberField('short', t('settings.short'), 1, 60)}
         {numberField('long', t('settings.long'), 1, 120)}
@@ -198,12 +218,13 @@ export function TimerSettingsModal({
             </div>
           )}
         </div>
-      </div>
+      </fieldset>
+      {saveState === 'failed' && <p role="alert">{t('desktop.error.operation')}</p>}
       <div className="mt-6 flex items-center justify-end gap-2">
         <PillButton variant="secondary" onClick={onClose}>
           {t('settings.cancel')}
         </PillButton>
-        <PillButton variant="primary" onClick={handleSave}>
+        <PillButton variant="primary" disabled={saveState === 'pending'} onClick={handleSave}>
           {t('settings.save')}
         </PillButton>
       </div>
