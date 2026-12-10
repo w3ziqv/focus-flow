@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
+import { testSharedTimer } from './test-shared-timer.mjs'
 
 const url = process.env.FOCUS_FLOW_TEST_URL ?? 'http://127.0.0.1:1442'
 const server = process.env.FOCUS_FLOW_TEST_URL ? null : spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--mode', 'test', '--host', '127.0.0.1', '--port', '1442', '--strictPort'], { stdio: 'pipe' })
@@ -14,6 +15,8 @@ try {
     await delay(100)
   }
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: process.env.CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : [] })
+  await testSharedTimer(browser, url)
+  console.log('PASS: cross-tab pause survives the old deadline and resumed work is credited once')
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   await context.addInitScript(() => { localStorage.setItem('ff2_onboardingDone', 'true'); localStorage.setItem('ff2_lang', 'en') })
   const page = await context.newPage()
@@ -22,6 +25,7 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url)
   await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await page.getByRole('button', { name: 'Pause', exact: true }).waitFor()
   const phase = await page.evaluate(() => JSON.parse(localStorage.getItem('ff2_session')))
   await page.getByRole('button', { name: 'App', exact: true }).click()
   const childTrigger = page.getByRole('button', { name: /^Keyboard Shortcuts/ })

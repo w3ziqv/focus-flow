@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTimerEngine } from './timer'
 import { applyRemote } from './sync/outbox'
-import { DEFAULT_SETTINGS, loadSessions, loadStats, saveSettings, saveStats, saveSession, loadSession } from './storage'
+import { DEFAULT_SETTINGS, loadSessions, loadStats, saveSettings, saveStats, saveSession, loadSession, saveLastSyncedUid, saveLastSyncedProjectId } from './storage'
 import { audio } from './audio'
 import type { Settings } from '../types'
 
@@ -18,6 +18,124 @@ beforeEach(() => {
 })
 
 describe('useTimerEngine', () => {
+  it.each([false, true])('recovers a queued pause after reload without stopping a newer run (replaced=%s)', replaced => {
+    const deadline = Date.now() + MIN
+    const running = {
+      mode: 'focus' as const, round: 0, running: true, endTs: deadline, remainingMs: MIN,
+      task: 'Original task', taskDone: false,
+    }
+    saveSession(running)
+    const queue: Array<() => void> = []
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: (_: string, run: () => void) => { queue.push(run); return Promise.resolve() },
+    } })
+    try {
+      const first = renderHook(() => useTimerEngine())
+      act(() => { queue.splice(0).forEach(run => run()) })
+      act(() => vi.advanceTimersByTime(10_000))
+      act(() => first.result.current.pause())
+      first.unmount()
+      queue.length = 0 // The browser discarded the unloaded document's request.
+      if (replaced) saveSession({ ...running, id: 'later-run', endTs: deadline + MIN })
+      vi.setSystemTime(deadline + 1)
+      const next = renderHook(() => useTimerEngine())
+      act(() => { queue.splice(0).forEach(run => run()) })
+      expect(next.result.current.running).toBe(replaced)
+      expect(next.result.current.mode).toBe('focus')
+      if (replaced) expect(loadSession()?.id).toBe('later-run')
+      else expect(loadSession()).toMatchObject({ running: false, remainingMs: 50_000, id: `wake_${deadline.toString(36)}` })
+      expect(loadSessions()).toHaveLength(0)
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
+  it.each(['pageshow', 'tick'])('honors a pause from another tab before a stale %s can complete', wake => {
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.updateSettings(fastSettings()))
+    act(() => result.current.start())
+    const original = loadSession()!
+    saveSession({ ...original, running: false, endTs: null, remainingMs: 42_000 })
+    act(() => {
+      vi.setSystemTime(original.endTs! + 1)
+      if (wake === 'pageshow') window.dispatchEvent(new Event('pageshow'))
+      else vi.advanceTimersByTime(250)
+    })
+    expect(result.current.running).toBe(false)
+    expect(result.current.remainingMs).toBe(42_000)
+    expect(result.current.mode).toBe('focus')
+    expect(loadSessions()).toHaveLength(0)
+    expect(loadStats().minutes).toBe(0)
+  })
+
+  it.each(['account', 'project'])('drops queued private edits when the %s changes before the lock is acquired', changed => {
+    const queued: Array<() => void> = []
+    const request = (_: string, callback: () => void) => {
+      queued.push(callback)
+      return Promise.resolve()
+    }
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    try {
+      saveLastSyncedUid('owner-a')
+      saveLastSyncedProjectId('project-a')
+      const { result } = renderHook(() => useTimerEngine())
+      act(() => { queued.splice(0).forEach(run => run()) })
+      act(() => {
+        result.current.setTask('Private draft')
+        result.current.addChecklistItem('Private step')
+      })
+      expect(result.current.task).toBe('Private draft')
+      if (changed === 'account') saveLastSyncedUid('owner-b')
+      else saveLastSyncedProjectId('project-b')
+      act(() => { queued.splice(0).forEach(run => run()) })
+      expect(result.current.task).toBe('')
+      expect(result.current.checklist).toEqual([])
+      expect(loadSession()).toBeNull()
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
+  it('keeps single-tab controls working when the browser denies the lock request', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: () => Promise.reject(new DOMException('Storage access denied', 'SecurityError')),
+    } })
+    try {
+      const { result } = renderHook(() => useTimerEngine())
+      await act(async () => result.current.start())
+      expect(result.current.running).toBe(true)
+      await act(async () => result.current.pause())
+      expect(loadSession()?.running).toBe(false)
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
+  it('resumes a stored custom ID that shares the prefix of an automatic start', () => {
+    saveSession({ id: 'auto_imported', mode: 'focus', round: 0, running: false, endTs: null, remainingMs: 42_000, task: '', taskDone: false })
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.start())
+    expect(loadSession()?.id).toBe('auto_imported')
+  })
+
+  it('uses the newest snapshot when queued storage events arrive out of order', () => {
+    const { result } = renderHook(() => useTimerEngine())
+    const expires = Date.now() + MIN
+    const legacy = { mode: 'focus' as const, round: 0, running: true, endTs: expires, remainingMs: MIN, task: 'Peer task', taskDone: false }
+    saveSession(legacy)
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'ff2_session', newValue: 'stale event' })))
+    expect(result.current.running).toBe(true)
+    expect(result.current.task).toBe('Peer task')
+    act(() => result.current.pause())
+    expect(loadSession()?.id).toBe(`wake_${expires.toString(36)}`)
+  })
+
   it('refreshes cloud settings/history while preserving the device timer and task', () => {
     const {result} = renderHook(() => useTimerEngine())
     act(() => result.current.setTask('Local active task'))
@@ -49,6 +167,17 @@ describe('useTimerEngine', () => {
     expect(loadSessions().at(-1)?.minutes).toBe(DEFAULT_SETTINGS.focus)
     expect(result.current.settings.focus).toBe(45)
     expect(result.current.totalMs).toBe(11 * MIN)
+  })
+
+  it('uses the latest stored settings for the next phase even with an undelivered peer event', () => {
+    saveSettings(fastSettings())
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.start())
+    saveSettings(fastSettings({ focus: 45, short: 11 }))
+    act(() => vi.advanceTimersByTime(MIN))
+    expect(result.current.mode).toBe('short')
+    expect(result.current.totalMs).toBe(11 * MIN)
+    expect(loadStats().minutes).toBe(1)
   })
 
   it('credits the frozen duration after expiry while the app is closed', () => {
@@ -162,6 +291,29 @@ describe('useTimerEngine', () => {
     act(() => vi.advanceTimersByTime(MIN + 1_000))
     expect(result.current.mode).toBe('focus')
     expect(result.current.stats.today).toBe(0)
+  })
+
+  it.each(['close', 'reset', 'reload'])('handles peer %s during the automatic phase transition', action => {
+    saveSettings(fastSettings({ autoStart: true }))
+    const first = renderHook(() => useTimerEngine())
+    act(() => first.result.current.start())
+    const peer = renderHook(() => useTimerEngine())
+    act(() => {
+      vi.setSystemTime(loadSession()!.endTs! + 1)
+      window.dispatchEvent(new Event('pageshow'))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'ff2_session' }))
+    })
+    expect(peer.result.current.mode).toBe('short')
+    if (action === 'reset') act(() => peer.result.current.reset())
+    first.unmount()
+    if (action === 'reload') {
+      peer.unmount()
+      renderHook(() => useTimerEngine())
+    }
+    act(() => vi.advanceTimersByTime(1_250))
+    expect(loadSession()?.running).toBe(action === 'close')
+    expect(loadSessions()).toHaveLength(1)
+    expect(loadStats().minutes).toBe(1)
   })
 
   it('auto-starts the next phase 1.2s after completion', () => {

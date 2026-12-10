@@ -172,12 +172,10 @@ export function Shell(): React.JSX.Element {
     void reloadAudio()
     refreshStats()
   }, [refreshStats, reloadAudio])
-  const closeDialog = dialogs.close
-  const saveTimerSettings = useCallback((settings: Settings, goals?: GoalSettings) => {
-    updateSettings(settings)
+  const saveTimerSettings = useCallback((settings?: Settings, goals?: GoalSettings) => {
     if (goals) updateGoals(goals)
-    closeDialog()
-  }, [updateSettings, updateGoals, closeDialog])
+    if (settings) return updateSettings(settings)
+  }, [updateSettings, updateGoals])
   const toastTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(toastTimer.current), [])
   const afterSync = useCallback((message: string) => {
