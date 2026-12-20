@@ -73,7 +73,7 @@ export function WeekChart({ stats }: { stats: Stats }): React.JSX.Element {
               style={{ height: `max(${day.minutes ? 4 : 2}px, ${day.minutes / max * 100}%)`, animationDelay: `${Math.min(index * 8, 120)}ms` }}
             >
               {!monthly && (
-                <span className="tnum absolute bottom-full left-1/2 mb-1 -translate-x-1/2 text-[11px] font-medium text-ink-2 sm:text-xs">
+                <span className="tnum absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-ink-2 sm:text-xs">
                   {formatNumber(lang, day.minutes)}
                 </span>
               )}

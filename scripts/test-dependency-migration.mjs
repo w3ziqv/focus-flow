@@ -61,7 +61,9 @@ try {
   await page.getByRole('button', { name: 'Pause', exact: true }).waitFor()
   // An active worker may still be activating; keep its first client alive until claim completes.
   await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated' && Boolean(navigator.serviceWorker.controller), null, { timeout: 30_000 })
-  await page.reload()
+  // A normal second navigation must be controlled by the installed reference worker.
+  // A browser reload during the initial claim can bypass that worker.
+  await page.goto(url)
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   // Persist a non-default locale through the same UI used by existing users.
   await page.getByRole('button', { name: 'App', exact: true }).click()
