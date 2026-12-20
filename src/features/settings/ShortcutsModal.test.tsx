@@ -95,6 +95,16 @@ describe('ShortcutsModal Component', () => {
     expect(onSaveShortcuts).not.toHaveBeenCalled()
   })
 
+  it('rejects duplicate keys and leaves Tab available for navigation', () => {
+    render(<ShortcutsModal open onSaveShortcuts={onSaveShortcuts} onClose={onClose} />, { wrapper })
+    fireEvent.click(screen.getByRole('button', { name: /Zresetuj fazę/i }))
+    fireEvent.keyDown(window, { key: 'F' })
+    expect(screen.getByRole('alert')).toBeDefined()
+    expect(fireEvent.keyDown(window, { key: 'Tab' })).toBe(true)
+    fireEvent.keyDown(window, { key: 'X' })
+    expect(onSaveShortcuts).not.toHaveBeenCalled()
+  })
+
   it('restores default keybindings on reset defaults click', () => {
     const customShortcuts = {
       toggleTimer: 'p',

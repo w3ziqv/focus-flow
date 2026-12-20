@@ -109,3 +109,67 @@ it('lets an input method consume Escape before closing the dialog', () => {
   fireEvent.keyDown(draft, { key: 'Escape', isComposing: false })
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+it('wraps at the active tab stop when a dialog ends with a roving group or hidden files', () => {
+  render(
+    <I18nProvider>
+      <Modal open onClose={() => {}} title="Theme">
+        <button role="radio" aria-checked tabIndex={0}>Paper</button>
+        <button role="radio" aria-checked={false} tabIndex={-1}>Night</button>
+        <input type="file" aria-hidden="true" tabIndex={-1} />
+      </Modal>
+    </I18nProvider>,
+  )
+  const first = screen.getByRole('dialog').querySelector('button')!
+  const selected = screen.getByRole('radio', { name: 'Paper' })
+  fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+  expect(document.activeElement).toBe(selected)
+  fireEvent.keyDown(selected, { key: 'Tab' })
+  expect(document.activeElement).toBe(first)
+})
+
+it('skips controls in hidden ancestors and inside collapsed details, including nested summaries', () => {
+  render(
+    <I18nProvider>
+      <Modal open onClose={() => {}} title="Audio">
+        <details>
+          <summary>Credits</summary>
+          <details><summary>More credits</summary></details>
+        </details>
+        <div style={{ display: 'none' }}><button>Hidden action</button></div>
+        <div aria-hidden="true"><button>Departing action</button></div>
+      </Modal>
+    </I18nProvider>,
+  )
+  const first = screen.getByRole('dialog').querySelector('button')!
+  fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+  expect(document.activeElement).toBe(screen.getByText('Credits'))
+})
+
+it('keeps focus inside when a section moves focus past the last tab stop', () => {
+  render(
+    <I18nProvider>
+      <Modal open onClose={() => {}} title="Import">
+        <button>Choose backup</button>
+        <h3 tabIndex={-1}>Import complete</h3>
+      </Modal>
+    </I18nProvider>,
+  )
+  const first = screen.getByRole('dialog').querySelector('button')!
+  const heading = screen.getByRole('heading', { name: 'Import complete' })
+  heading.focus()
+  fireEvent.keyDown(heading, { key: 'Tab' })
+  expect(document.activeElement).toBe(first)
+})
+
+it('restores focus to a usable parent control when the child opener becomes disabled', () => {
+  render(<Nested />)
+  fireEvent.click(screen.getByRole('button', { name: 'Open parent' }))
+  const parent = screen.getByRole('dialog', { name: 'Parent' })
+  const trigger = screen.getByRole('button', { name: 'Open child' })
+  trigger.focus()
+  fireEvent.click(trigger)
+  trigger.setAttribute('disabled', '')
+  fireEvent.keyDown(screen.getByRole('dialog', { name: 'Child' }), { key: 'Escape' })
+  expect(document.activeElement).toBe(parent.querySelector('button'))
+})

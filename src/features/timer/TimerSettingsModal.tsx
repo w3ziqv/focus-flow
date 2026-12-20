@@ -5,6 +5,7 @@ import { useI18n } from '../../lib/i18n'
 import { Modal } from '../../ui/Modal'
 import { PillButton } from '../../ui/PillButton'
 import { Switch } from '../../ui/Switch'
+import '../settings/dialog.css'
 
 export interface TimerSettingsModalProps {
   open: boolean
@@ -14,11 +15,67 @@ export interface TimerSettingsModalProps {
   onClose: () => void
 }
 
-const fieldClass =
-  'no-spin w-full rounded-xl border border-line bg-card px-3 py-2 text-center text-base text-ink tnum outline-none transition-colors duration-150 focus:border-[var(--ac)]'
+interface StepperProps {
+  field: 'focus' | 'short' | 'long' | 'rounds' | 'goal'
+  label: string
+  value: number
+  min?: number
+  max: number
+  step?: number
+  onChange: (value: number) => void
+}
 
-const stepButtonClass =
-  'flex size-9 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 [transition-timing-function:var(--ease-micro)] hover:bg-sunken hover:text-ink disabled:pointer-events-none disabled:opacity-30'
+function Stepper({ field, label, value, min = 1, max, step = 1, onChange }: StepperProps): React.JSX.Element {
+  const { t } = useI18n()
+  const [empty, setEmpty] = useState(false)
+  const id = `timer-settings-${field}`
+  const bump = (delta: number) => onChange(Math.min(max, Math.max(min, value + delta)))
+  const button = 'grid size-target shrink-0 place-items-center rounded-control text-ink-2 hover:bg-sunken disabled:opacity-30'
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+      <label htmlFor={id} className="flex-[1_1_7rem] text-body-sm font-medium">{label}</label>
+      <div className="flex items-center rounded-control border border-line bg-elevated">
+        <button
+          type="button"
+          aria-label={`${t('settings.decrease')} — ${label}`}
+          className={button}
+          disabled={value <= min}
+          onClick={() => bump(-step)}
+        >
+          <Minus size={15} aria-hidden="true" />
+        </button>
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          className="no-spin tnum min-h-target w-14 text-center text-base font-medium"
+          min={min}
+          max={max}
+          value={empty ? '' : value}
+          onChange={event => {
+            const next = event.target.valueAsNumber
+            setEmpty(!Number.isFinite(next))
+            if (Number.isFinite(next)) onChange(Math.round(next))
+          }}
+          onBlur={() => {
+            setEmpty(false)
+            bump(0)
+          }}
+        />
+        <button
+          type="button"
+          aria-label={`${t('settings.increase')} — ${label}`}
+          className={button}
+          disabled={value >= max}
+          onClick={() => bump(step)}
+        >
+          <Plus size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
+}
 
 export function TimerSettingsModal({
   open,
@@ -35,6 +92,7 @@ export function TimerSettingsModal({
   const panelRef = useRef<HTMLFieldSetElement>(null)
 
   if (open && !initial) {
+    setSaveState('idle')
     setInitial({ settings, goals })
     setDraft(settings)
     setGoalDraft(goals)
@@ -52,59 +110,15 @@ export function TimerSettingsModal({
 
   if (!open || !initial) return null
 
-  const numberField = (key: 'focus' | 'short' | 'long' | 'rounds', label: string, min: number, max: number): React.JSX.Element => {
-    const bump = (delta: number): void => {
-      setDraft((prev) => ({ ...prev, [key]: Math.min(max, Math.max(min, prev[key] + delta)) }))
-    }
-    return (
-      <div className="flex flex-col gap-1">
-        <label htmlFor={`timer-settings-${key}`} className="text-caption text-ink-2">
-          {label}
-        </label>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-label={`${t('settings.decrease')} — ${label}`}
-            onClick={() => bump(-1)}
-            disabled={draft[key] <= min}
-            className={stepButtonClass}
-          >
-            <Minus size={14} aria-hidden="true" />
-          </button>
-          <input
-            id={`timer-settings-${key}`}
-            type="number"
-            inputMode="numeric"
-            min={min}
-            max={max}
-            value={draft[key]}
-            onChange={(event) => {
-              const parsed = Number.parseInt(event.target.value, 10)
-              setDraft((prev) => ({ ...prev, [key]: Number.isFinite(parsed) ? parsed : min }))
-            }}
-            className={fieldClass}
-          />
-          <button
-            type="button"
-            aria-label={`${t('settings.increase')} — ${label}`}
-            onClick={() => bump(1)}
-            disabled={draft[key] >= max}
-            className={stepButtonClass}
-          >
-            <Plus size={14} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  const bumpGoal = (delta: number): void => {
-    setGoalDraft((prev) => {
-      const current = prev.dailyTargetMinutes > 0 ? prev.dailyTargetMinutes : 100
-      const next = Math.min(720, Math.max(15, current + delta))
-      return { ...prev, dailyTargetMinutes: next }
-    })
-  }
+  const numberField = (field: 'focus' | 'short' | 'long' | 'rounds', max: number) => (
+    <Stepper
+      field={field}
+      label={t(`settings.${field}`)}
+      max={max}
+      value={draft[field]}
+      onChange={value => setDraft(prev => ({ ...prev, [field]: value }))}
+    />
+  )
 
   const clampDraft = (): Settings => ({
     focus: Math.min(120, Math.max(1, Math.round(draft.focus) || 1)),
@@ -148,79 +162,42 @@ export function TimerSettingsModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={t('settings.timer')}>
-      <fieldset ref={panelRef} disabled={saveState === 'pending'} aria-busy={saveState === 'pending'} className="flex flex-col gap-4">
-        {numberField('focus', t('settings.focus'), 1, 120)}
-        {numberField('short', t('settings.short'), 1, 60)}
-        {numberField('long', t('settings.long'), 1, 120)}
-        {numberField('rounds', t('settings.rounds'), 1, 20)}
-        <Switch
-          checked={draft.autoStart}
-          onChange={(autoStart) => setDraft((prev) => ({ ...prev, autoStart }))}
-          label={t('settings.autoStart')}
-        />
-
-        <div className="mt-2 border-t border-line pt-4 flex flex-col gap-3">
+    <Modal open={open} onClose={onClose} title={t('settings.timer')} className="settings-dialog">
+      <fieldset ref={panelRef} disabled={saveState === 'pending'} aria-busy={saveState === 'pending'} className="space-y-3">
+        <div className="divide-y divide-line">
+          {numberField('focus', 120)}
+          {numberField('short', 60)}
+          {numberField('long', 120)}
+          {numberField('rounds', 20)}
+        </div>
+        <div className="settings-switches">
+          <Switch
+            checked={draft.autoStart}
+            onChange={autoStart => setDraft(prev => ({ ...prev, autoStart }))}
+            label={t('settings.autoStart')}
+          />
           <Switch
             checked={goalDraft.enabled}
-            onChange={(enabled) =>
-              setGoalDraft((prev) => ({
-                ...prev,
-                enabled,
-                dailyTargetMinutes: prev.dailyTargetMinutes > 0 ? prev.dailyTargetMinutes : 100,
-              }))
-            }
+            onChange={enabled => setGoalDraft(prev => ({
+              ...prev, enabled, dailyTargetMinutes: prev.dailyTargetMinutes > 0 ? prev.dailyTargetMinutes : 100,
+            }))}
             label={t('goal.title')}
           />
-
-          {goalDraft.enabled && (
-            <div className="flex flex-col gap-1">
-              <label htmlFor="timer-settings-goal" className="text-caption text-ink-2">
-                {t('goal.targetMinutes')}
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label={`${t('settings.decrease')} — ${t('goal.targetMinutes')}`}
-                  onClick={() => bumpGoal(-15)}
-                  disabled={goalDraft.dailyTargetMinutes <= 15}
-                  className={stepButtonClass}
-                >
-                  <Minus size={14} aria-hidden="true" />
-                </button>
-                <input
-                  id="timer-settings-goal"
-                  type="number"
-                  inputMode="numeric"
-                  min={15}
-                  max={720}
-                  step={15}
-                  value={goalDraft.dailyTargetMinutes}
-                  onChange={(event) => {
-                    const parsed = Number.parseInt(event.target.value, 10)
-                    setGoalDraft((prev) => ({
-                      ...prev,
-                      dailyTargetMinutes: Number.isFinite(parsed) ? parsed : 15,
-                    }))
-                  }}
-                  className={fieldClass}
-                />
-                <button
-                  type="button"
-                  aria-label={`${t('settings.increase')} — ${t('goal.targetMinutes')}`}
-                  onClick={() => bumpGoal(15)}
-                  disabled={goalDraft.dailyTargetMinutes >= 720}
-                  className={stepButtonClass}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          )}
         </div>
+        {goalDraft.enabled && (
+          <Stepper
+            field="goal"
+            label={t('goal.targetMinutes')}
+            min={15}
+            max={720}
+            step={15}
+            value={goalDraft.dailyTargetMinutes}
+            onChange={dailyTargetMinutes => setGoalDraft(prev => ({ ...prev, dailyTargetMinutes }))}
+          />
+        )}
       </fieldset>
       {saveState === 'failed' && <p role="alert">{t('desktop.error.operation')}</p>}
-      <div className="mt-6 flex items-center justify-end gap-2">
+      <div className="settings-actions">
         <PillButton variant="secondary" onClick={onClose}>
           {t('settings.cancel')}
         </PillButton>

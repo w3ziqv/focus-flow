@@ -1,6 +1,39 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 
-const SELECTOR = 'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex]:not([tabindex="-1"]):not(:disabled)'
+function isTabStop(control: HTMLElement): boolean {
+  // Native controls can opt out of Tab, e.g. inactive tabs in a roving group.
+  if (control.tabIndex < 0 || control.matches(':disabled, input[type="hidden"]')) return false
+  if (control.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  if (control.checkVisibility) return control.checkVisibility({ checkVisibilityCSS: true })
+
+  // Older WebViews lack checkVisibility. A closed disclosure keeps only its
+  // first summary and that summary's children in the tab order.
+  if (getComputedStyle(control).visibility !== 'visible') return false
+  for (let node: HTMLElement | null = control; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false
+    if (node instanceof HTMLDetailsElement && !node.open && !node.querySelector(':scope > summary')?.contains(control)) return false
+  }
+  return true
+}
+
+function tabStops(panel: HTMLElement): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], summary, [tabindex]')).filter(isTabStop)
+}
+
+function focusFirst(panel: HTMLElement): void {
+  (tabStops(panel)[0] ?? panel).focus()
+}
+
+function containTab(panel: HTMLElement, event: KeyboardEvent): void {
+  const stops = tabStops(panel)
+  const focused = document.activeElement
+  const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING
+  // Let the browser move between controls, even from a heading focused by code.
+  if (focused && panel.contains(focused) && stops.some(stop => focused.compareDocumentPosition(stop) & direction)) return
+  event.preventDefault()
+  const destination = event.shiftKey ? stops.at(-1) : stops[0]
+  ;(destination ?? panel).focus()
+}
 
 interface Entry { panel: HTMLElement; root: HTMLElement }
 const dialogs = new Set<Entry>()
@@ -43,35 +76,25 @@ function updateBackground(): void {
 /** Shared modal behavior for settings, lazy-loading dialogs and focus mode. */
 export function useDialogFocus(open: boolean, panel: RefObject<HTMLElement | null>, onClose: () => void): void {
   const close = useRef(onClose)
-  useEffect(() => { close.current = onClose }, [onClose])
+  useLayoutEffect(() => { close.current = onClose }, [onClose])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = panel.current
     if (!open || !element) return
     const previousFocus = document.activeElement
     const entry = { panel: element, root: element.closest<HTMLElement>('[data-dialog-root]') ?? element }
     dialogs.add(entry)
     updateBackground()
-    const controls = () => Array.from(element.querySelectorAll<HTMLElement>(SELECTOR)).filter(control => {
-      const style = getComputedStyle(control)
-      const details = control.closest('details:not([open])')
-      return !control.closest('[hidden], [inert]') && style.display !== 'none' && style.visibility !== 'hidden' && (!details || control.tagName === 'SUMMARY')
-    })
-    if (topDialog() === entry) (controls()[0] ?? element).focus()
+    if (activeDialog === entry) focusFirst(element)
     const keydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' && event.key !== 'Tab') return
       if (event.isComposing || event.defaultPrevented || topDialog() !== entry) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         event.preventDefault()
         close.current()
-      } else if (event.key === 'Tab') {
-        const list = controls()
-        const first = list[0] ?? element
-        const last = list.at(-1) ?? element
-        if (!list.length || !element.contains(document.activeElement) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
-          event.preventDefault()
-          ;(event.shiftKey ? last : first).focus()
-        }
+      } else {
+        containTab(element, event)
       }
     }
     // A disabled pending action can move focus to body. The top dialog still
@@ -83,8 +106,9 @@ export function useDialogFocus(open: boolean, panel: RefObject<HTMLElement | nul
       dialogs.delete(entry)
       updateBackground()
       if (wasTop) {
-        if (previousFocus instanceof HTMLElement && previousFocus.isConnected && !previousFocus.closest('[inert]')) previousFocus.focus()
-        else (topDialog()?.panel.querySelector<HTMLElement>(SELECTOR) ?? document.querySelector<HTMLElement>('nav button[aria-current="page"]'))?.focus()
+        if (previousFocus instanceof HTMLElement && previousFocus.isConnected && isTabStop(previousFocus)) previousFocus.focus()
+        else if (activeDialog) focusFirst(activeDialog.panel)
+        else document.querySelector<HTMLElement>('nav button[aria-current="page"]')?.focus()
       }
     }
   }, [open, panel])
