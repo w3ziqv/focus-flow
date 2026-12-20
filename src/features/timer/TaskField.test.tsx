@@ -23,8 +23,9 @@ describe('TaskField Component', () => {
     }
   }
 
-  it('renders intention preset chips when value is empty', () => {
+  it('renders intention preset chips on focus when value is empty', () => {
     renderField({ value: '' })
+    fireEvent.focus(screen.getByRole('textbox'))
     expect(screen.getByRole('button', { name: /Głęboka praca|Deep Work/i })).toBeDefined()
     expect(screen.getByRole('button', { name: /Pisanie|Writing/i })).toBeDefined()
     expect(screen.getByRole('button', { name: /Przegląd kodu|Code Review/i })).toBeDefined()
@@ -35,6 +36,7 @@ describe('TaskField Component', () => {
   it('populates input immediately upon clicking a preset without modal prompt', () => {
     const onChange = vi.fn()
     renderField({ value: '', onChange })
+    fireEvent.focus(screen.getByRole('textbox'))
     const deepWorkBtn = screen.getByRole('button', { name: /Głęboka praca|Deep Work/i })
     fireEvent.click(deepWorkBtn)
     expect(onChange).toHaveBeenCalledWith(expect.stringMatching(/Głęboka praca|Deep Work/i))
@@ -91,7 +93,7 @@ describe('TaskField Component', () => {
     expect(onChecklistChange).toHaveBeenCalledWith([])
   })
 
-  it('toggles completion state on 14px check circle click with 120ms strikethrough classes', () => {
+  it('toggles completion by clicking the checklist label', () => {
     const initialChecklist: ChecklistItem[] = [
       { id: '1', text: 'Analyze architecture', completed: false },
     ]
@@ -99,8 +101,8 @@ describe('TaskField Component', () => {
     renderField({ checklist: initialChecklist, onChecklistChange })
 
     const checkbox = screen.getByRole('checkbox', { name: 'Analyze architecture' })
-    expect(checkbox.className).toContain('size-3.5')
-    expect(checkbox.className).toContain('w-[14px]')
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    expect(checkbox.textContent).toBe('Analyze architecture')
     fireEvent.click(checkbox)
 
     expect(onChecklistChange).toHaveBeenCalledWith([

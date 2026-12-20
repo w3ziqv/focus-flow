@@ -1,7 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { I18nProvider } from '../lib/i18n'
+import { saveInterface } from '../lib/storage'
+import { DEFAULT_SHORTCUTS } from '../types'
 import { Onboarding } from './Onboarding'
+import { OnboardingButton } from './OnboardingButton'
+
+function TourHarness(): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <I18nProvider>
+      <OnboardingButton onClick={() => setOpen(true)} />
+      <Onboarding open={open} onDone={() => setOpen(false)} />
+    </I18nProvider>
+  )
+}
 
 const stubNavigator = (overrides: Partial<{ userAgent: string; maxTouchPoints: number }>): void => {
   for (const [key, value] of Object.entries(overrides)) {
@@ -45,6 +59,43 @@ afterEach(() => {
 })
 
 describe('Onboarding', () => {
+  it('only opens on demand, returns focus on close and starts each visit from step one', () => {
+    render(<TourHarness />)
+    const opener = screen.getByRole('button', { name: 'Krótkie wprowadzenie' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    opener.focus()
+    fireEvent.click(opener)
+    expect(screen.getByRole('dialog', { description: /Krok 1 z 3/ })).toBeTruthy()
+    goForward(1)
+    expect(screen.getByRole('status').textContent).toContain('Krok 2 z 3')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(localStorage.getItem('ff2_onboardingDone')).toBe('true')
+    expect(document.activeElement).toBe(opener)
+    fireEvent.click(opener)
+    expect(screen.getByRole('status').textContent).toContain('Krok 1 z 3')
+  })
+
+  it('keeps focus on Next when Back disappears on the first step', () => {
+    renderOnboarding(vi.fn())
+    goForward(1)
+    const back = screen.getByRole('button', { name: 'Wstecz' })
+    back.focus()
+    fireEvent.click(back)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Dalej' }))
+  })
+
+  it('shows the saved desktop bindings instead of teaching a remapped default', () => {
+    saveInterface({
+      showGreeting: true,
+      reduceMotion: false,
+      shortcuts: { ...DEFAULT_SHORTCUTS, toggleTimer: 'x' },
+    })
+    renderOnboarding(vi.fn())
+    goForward(1)
+    expect(screen.queryByText(/Spacja: start/)).toBeNull()
+    expect(screen.getByText('X').tagName).toBe('KBD')
+  })
+
   it('shows keyboard shortcuts and the desktop install hint on a desktop browser', () => {
     renderOnboarding(vi.fn())
 
@@ -103,7 +154,7 @@ describe('Onboarding', () => {
     expect(screen.queryByText(/Zainstaluj jako aplikację/)).toBeNull()
   })
 
-  it('marks onboarding done on the final button and on early close', () => {
+  it('marks onboarding done on the final button', () => {
     const onDone = vi.fn()
     renderOnboarding(onDone)
 

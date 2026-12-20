@@ -69,7 +69,11 @@ try:
             startup_error = error
         time.sleep(.1)
     else: raise AssertionError(f'Application UI did not load: {startup_error or script("return document.body.innerText")}')
-    script('document.querySelector("button[aria-label=Close]")?.click()')
+    # The Windows rollback test also starts the 3.x baseline with its welcome dialog.
+    if Path(os.environ.get('FOCUS_FLOW_INSTALLER', '')).name.startswith('Focus-Flow_3.'):
+        script('document.querySelector("button[aria-label=Close]")?.click()')
+    else:
+        assert script('return !document.querySelector("[role=dialog]")'), 'First launch must leave the timer available'
     retained_task = os.environ.get('FOCUS_FLOW_EXPECT_RETAINED_TASK')
     if retained_task:
         snapshot = invoke('load_data')
@@ -84,12 +88,16 @@ try:
     else:
         # The legacy exporter defaults to Polish until a language is saved.
         # Select this fixture's English locale through the UI before backups.
-        titles = []
+        language_titles = []
+        app_titles = []
         for code in ('en', 'pl', 'es', 'zh'):
             source = Path(f'src/lib/locales/{code}.ts').read_text(encoding='utf-8')
-            titles.append(json.loads(source[source.index('{'):source.rindex('}') + 1])['settings.language'])
-        language_entry = 'button=>' + json.dumps(titles) + '.some(title=>button.textContent.trim().startsWith(title))'
-        script('document.querySelector(\'nav[aria-label="Focus Flow"] button[aria-label]\').click()')
+            copy = json.loads(source[source.index('{'):source.rindex('}') + 1])
+            language_titles.append(copy['settings.language'])
+            app_titles.append(copy['settings.app'])
+        language_entry = 'button=>' + json.dumps(language_titles) + '.some(title=>button.textContent.trim().startsWith(title))'
+        app_entry = 'button=>' + json.dumps(app_titles) + '.includes(button.getAttribute("aria-label"))'
+        script('Array.from(document.querySelectorAll("header button, nav button")).find(' + app_entry + ').click()')
         for _ in range(100):
             if script('return Array.from(document.querySelectorAll("[role=dialog] button")).some(' + language_entry + ')'): break
             time.sleep(.1)

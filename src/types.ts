@@ -69,6 +69,7 @@ export interface Stats {
 export interface InterfacePrefs {
   reduceMotion: boolean
   showGreeting: boolean
+  landscape?: boolean
   shortcuts?: ShortcutKeymap
   narration?: NarrationSettings
   maskTaskTitlesInCloud?: boolean
@@ -233,7 +234,7 @@ export interface ImportSuccess {
 }
 
 export interface ImportError {
-  reason?: 'storage'
+  reason?: 'storage' | 'size' | 'owner'
   success: false
   error: string
 }

@@ -84,7 +84,6 @@ try {
     assert.equal(current.phase.endTs, original.phase.endTs)
     assert.equal(current.phase.running, true)
     assert.equal(current.sessions, original.sessions)
-    assert.ok((await page.locator('footer').textContent()).includes(`© ${new Date().getFullYear()} Focus Flow`), `${lang}: ungrouped footer year`)
     await audit(`${lang}:timer`)
     await page.screenshot({ path: `${output}/${lang}-timer.png`, fullPage: true })
     for (const width of [320, 390, 1440]) { await page.setViewportSize({ width, height: 900 }); await noOverflow(`${lang}:timer:${width}`) }
@@ -103,6 +102,7 @@ try {
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: d['stats.view'], exact: true }).click()
     await page.getByText('中文 prueba 👨‍👩‍👧‍👦', { exact: true }).first().waitFor()
+    assert.ok((await page.locator('footer').textContent()).includes(`© ${new Date().getFullYear()} Focus Flow`), `${lang}: ungrouped footer year`)
     await noOverflow(`${lang}:stats`)
     await audit(`${lang}:stats`)
     await page.setViewportSize({ width: 320, height: 740 })

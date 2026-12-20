@@ -130,10 +130,39 @@ describe('AppSettingsModal Component', () => {
     })
   })
 
+  it('reports a failed export and lets the user retry', async () => {
+    vi.spyOn(dataPortModule, 'exportDataString').mockRejectedValue(new Error('Read failed'))
+    renderModal({}, 'data')
+    fireEvent.click(screen.getByRole('button', { name: /JSON/i }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/utworzyć pliku|create the file/i)
+    expect(screen.getByRole('button', { name: /JSON/i }).matches(':disabled')).toBe(false)
+  })
+
+  it('restores focus to the selected settings row after opening a subview', () => {
+    renderModal()
+    fireEvent.click(screen.getByRole('button', { name: /Motyw/i }))
+    const back = screen.getByRole('button', { name: 'Wróć' })
+    expect(document.activeElement).toBe(back)
+    fireEvent.click(back)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Motyw/i }))
+  })
+
+  it('supports keyboard navigation through themes and switching the backdrop off', () => {
+    const onTheme = vi.fn()
+    const onInterfaceChange = vi.fn()
+    renderModal({ onTheme, onInterfaceChange }, 'theme')
+    const options = screen.getAllByRole('radio')
+    fireEvent.keyDown(options[0], { key: 'ArrowUp' })
+    expect(onTheme).toHaveBeenCalledWith('eink')
+    expect(document.activeElement).toBe(options.at(-1))
+    fireEvent.click(screen.getByRole('switch', { name: /krajobraz/i }))
+    expect(onInterfaceChange).toHaveBeenCalledWith({ landscape: false })
+  })
+
   describe('Backup Import', () => {
     it('displays success message and invokes onImportSuccess when importing valid JSON', async () => {
       const onImportSuccess = vi.fn()
-      vi.spyOn(dataPortModule, 'importData').mockResolvedValue({ success: true, count: 3 })
+      vi.spyOn(dataPortModule, 'importBackupFile').mockResolvedValue({ success: true, count: 3 })
 
       const { container } = renderModal({ onImportSuccess }, 'data')
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
@@ -152,7 +181,7 @@ describe('AppSettingsModal Component', () => {
 
     it('reports unavailable storage separately from a malformed backup', async () => {
       const onImportSuccess = vi.fn()
-      vi.spyOn(dataPortModule, 'importData').mockResolvedValue({ success: false, reason: 'storage', error: 'Storage quota exceeded' })
+      vi.spyOn(dataPortModule, 'importBackupFile').mockResolvedValue({ success: false, reason: 'storage', error: 'Storage quota exceeded' })
       const { container } = renderModal({ onImportSuccess }, 'data')
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
       fireEvent.change(fileInput, { target: { files: [new File(['{}'], 'backup.json', { type: 'application/json' })] } })
@@ -162,7 +191,7 @@ describe('AppSettingsModal Component', () => {
 
     it('displays error message and does not invoke onImportSuccess when importing invalid JSON', async () => {
       const onImportSuccess = vi.fn()
-      vi.spyOn(dataPortModule, 'importData').mockResolvedValue({ success: false, error: 'Malformed JSON' })
+      vi.spyOn(dataPortModule, 'importBackupFile').mockResolvedValue({ success: false, error: 'Malformed JSON' })
 
       const { container } = renderModal({ onImportSuccess }, 'data')
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement

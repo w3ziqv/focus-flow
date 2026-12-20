@@ -16,7 +16,7 @@ const fontPreload = (outDir: string): Plugin => ({
     const htmlPath = `${outDir}/index.html`
     const fonts = fs
       .readdirSync(`${outDir}/assets`)
-      .filter((f) => f.endsWith('.woff2') && f.startsWith('fraunces-latin-wght'))
+      .filter((f) => f.endsWith('.woff2') && f.startsWith('instrument-sans-latin-wght'))
     if (fonts.length === 0) return
     const links = fonts
       .map((f) => `<link rel="preload" as="font" type="font/woff2" href="/assets/${f}" crossorigin />`)
@@ -73,7 +73,7 @@ const config: UserConfigExport = defineConfig(({ mode }): UserConfig => {
         includeAssets: ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'],
         manifest: manifestForLanguage('en'),
         workbox: {
-          globPatterns: ['**/*.{js,css,html,svg,woff2,webmanifest}', 'sounds/moodist/*.{mp3,txt,json}', 'images/guides/*.webp'],
+          globPatterns: ['**/*.{js,css,html,svg,woff2,webmanifest}', 'sounds/moodist/*.{mp3,txt,json}', 'images/guides/*.webp', 'images/timer/*.webp'],
           navigateFallback: '/index.html',
         },
       }),

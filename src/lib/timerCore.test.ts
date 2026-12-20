@@ -57,6 +57,20 @@ describe('TimerCore (Headless State Machine)', () => {
     expect(result.snapshot.running).toBe(false)
   })
 
+  it('keeps the deadline on reselect and resumes a subsecond pause exactly', () => {
+    const timer = new TimerCore(defaultSettings, { remainingMs: 925 })
+    const started = timer.start(1_000)
+    expect(timer.switchMode('focus')).toEqual(started)
+    expect(timer.pause(1_750).remainingMs).toBe(175)
+    expect(timer.start(2_000).endTs).toBe(2_175)
+    expect(timer.tick(2_174).completed).toBe(false)
+    expect(timer.tick(2_175).completed).toBe(true)
+  })
+
+  it('returns to the first round if the new cycle is shorter than the break counter', () => {
+    expect(calculateNextPhase('short', 3, 2)).toEqual({ nextMode: 'focus', nextRound: 0 })
+  })
+
   it('advances phase cleanly upon complete()', () => {
     const timer = new TimerCore(defaultSettings)
     const outcome = timer.complete()

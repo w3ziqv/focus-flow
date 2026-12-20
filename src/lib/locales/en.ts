@@ -96,6 +96,7 @@ export const en = {
   "mode.focus": "Focus",
   "mode.short": "Short break",
   "mode.long": "Long break",
+  "history.saveError": "Could not save your history. Check available storage and try again.",
   "timer.round": "Round {n} of {total}",
   "timer.start": "Start",
   "timer.pause": "Pause",

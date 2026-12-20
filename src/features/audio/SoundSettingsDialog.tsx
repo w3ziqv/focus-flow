@@ -2,7 +2,10 @@ import { Headphones } from 'lucide-react'
 import { useI18n } from '../../lib/i18n'
 import type { AmbientSound, BinauralMode, CustomSound } from '../../types'
 import { Modal } from '../../ui/Modal'
+import { PillButton } from '../../ui/PillButton'
 import { SoundChipRow } from './SoundChipRow'
+import '../settings/dialog.css'
+import './sound.css'
 
 interface SoundSettingsDialogProps {
   open: boolean
@@ -20,9 +23,6 @@ interface SoundSettingsDialogProps {
   onRemove: (id: string) => void
   onClose: () => void
 }
-
-const chipBase =
-  'inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-line bg-card px-4 py-2 text-caption shadow-halo transition-colors duration-150 [transition-timing-function:var(--ease-micro)] hover:bg-sunken active:bg-sunken'
 
 export function SoundSettingsDialog({
   open,
@@ -49,10 +49,9 @@ export function SoundSettingsDialog({
   ]
 
   return (
-    <Modal open={open} onClose={onClose} title={t('sound.settings')}>
-      {/* Layer 1: Base Texture */}
-      <section className="mb-6">
-        <h3 className="mb-2 text-overline text-ink-3">
+    <Modal open={open} onClose={onClose} title={t('sound.settings')} className="settings-dialog sound-dialog">
+      <section className="mb-4">
+        <h3 className="settings-label">
           {t('sound.baseTexture')}
         </h3>
         <SoundChipRow
@@ -63,23 +62,17 @@ export function SoundSettingsDialog({
           onAddFile={onAddFile}
           onRemove={onRemove}
         />
-        <details className="mt-3 text-caption text-ink-3">
-          <summary className="cursor-pointer">{t('sound.recordingsLicense')}</summary>
-          <p className="mt-2">{t('sound.recordingsCredit')} Moodist (moodist.mvze.net).</p>
-          <p className="mt-1">{t('sound.recordingsTerms')}</p>
-        </details>
       </section>
 
-      {/* Layer 2: Entrainment Resonance */}
-      <section className="mt-6 border-t border-line pt-5">
-        <h3 className="mb-1 text-overline text-ink-3">
+      <section className="border-t border-line pt-4">
+        <h3 className="mb-1 text-body-sm font-medium">
           {t('sound.entrainment')}
         </h3>
-        <p className="mb-3 flex items-center gap-1.5 text-caption text-ink-3">
+        <p className="mb-3 flex items-center gap-1.5 text-caption text-ink-2">
           <Headphones size={13} aria-hidden="true" />
           {t('sound.binauralHeadphones')}
         </p>
-        <div className="flex flex-wrap gap-2" role="group" aria-label={t('sound.entrainment')}>
+        <div className="sound-beats mb-4" role="group" aria-label={t('sound.entrainment')}>
           {binauralChips.map((chip) => {
             const active = binaural === chip.id
             return (
@@ -88,11 +81,6 @@ export function SoundSettingsDialog({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onBinauralChange?.(chip.id)}
-                className={`${chipBase} ${
-                  active
-                    ? 'border-transparent bg-[var(--ac-soft)] text-[var(--ac-strong)] hover:bg-[var(--ac-soft)]'
-                    : 'text-ink-2'
-                }`}
               >
                 {chip.label}
               </button>
@@ -101,11 +89,10 @@ export function SoundSettingsDialog({
         </div>
       </section>
 
-      {/* Tone Warmth Filter Slider */}
-      <section className="mt-6 border-t border-line pt-5">
+      <section className="border-t border-line pt-4">
         <label htmlFor="sound-tone-warmth" className="flex items-center justify-between gap-3 text-[14px] text-ink">
           <span>{t('sound.toneWarmth')}</span>
-          <span className="tnum text-caption text-ink-3">
+          <span className="tnum text-caption text-ink-2">
             {t('sound.toneWarmthUnit', { hz: toneWarmth })}
           </span>
         </label>
@@ -117,20 +104,20 @@ export function SoundSettingsDialog({
           step={25}
           value={toneWarmth}
           aria-label={t('sound.toneWarmth')}
+          aria-valuetext={t('sound.toneWarmthUnit', { hz: toneWarmth })}
           onChange={(event) => onToneWarmthChange?.(Number(event.target.value))}
-          className="sound-volume mt-2 w-full"
+          className="sound-volume w-full"
         />
-        <div className="mt-1 flex justify-between text-[11px] text-ink-3">
+        <div className="flex justify-between gap-2 text-xs text-ink-2">
           <span>{t('sound.warmthWarm')} (200 Hz)</span>
           <span>{t('sound.warmthBright')} (1200 Hz)</span>
         </div>
       </section>
 
-      {/* Master Volume Slider */}
-      <section className="mt-5 border-t border-line pt-5">
+      <section className="mt-3">
         <label htmlFor="sound-volume-dialog" className="flex items-center justify-between gap-3 text-[14px] text-ink">
           <span>{t('sound.masterVolume')}</span>
-          <span className="tnum text-caption text-ink-3">{Math.round(volume * 100)}%</span>
+          <span className="tnum text-caption text-ink-2">{Math.round(volume * 100)}%</span>
         </label>
         <input
           id="sound-volume-dialog"
@@ -139,20 +126,19 @@ export function SoundSettingsDialog({
           max={100}
           value={Math.round(volume * 100)}
           aria-label={t('sound.masterVolume')}
+          aria-valuetext={`${Math.round(volume * 100)}%`}
           onChange={(event) => onVolumeChange(Number(event.target.value) / 100)}
-          className="sound-volume mt-2 w-full"
+          className="sound-volume w-full"
         />
       </section>
 
-      {/* Modal Actions Footer */}
-      <div className="mt-6 flex justify-end">
-        <button
-          type="button"
-          onClick={onClose}
-          className="inline-flex min-h-11 items-center rounded-full bg-sunken px-6 py-2 text-[14px] font-medium text-ink transition-all duration-150 [transition-timing-function:var(--ease-micro)] active:scale-[0.98]"
-        >
-          {t('settings.save')}
-        </button>
+      <div className="mt-2 flex flex-wrap items-start justify-between gap-2">
+        <details className="text-caption text-ink-2">
+          <summary className="min-h-target cursor-pointer py-3">{t('sound.recordingsLicense')}</summary>
+          <p className="mt-2">{t('sound.recordingsCredit')} Moodist (moodist.mvze.net).</p>
+          <p className="mt-1">{t('sound.recordingsTerms')}</p>
+        </details>
+        <PillButton variant="primary" onClick={onClose}>{t('settings.save')}</PillButton>
       </div>
     </Modal>
   )

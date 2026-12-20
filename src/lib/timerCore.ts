@@ -9,9 +9,17 @@ export interface TimerCoreSnapshot {
 }
 
 export function durationOfMode(settings: Settings, mode: Mode): number {
-  if (mode === 'focus') return settings.focus * 60_000
-  if (mode === 'short') return settings.short * 60_000
-  return settings.long * 60_000
+  return settings[mode] * 60_000
+}
+
+/** Preserve every remaining millisecond. Older snapshots may be paused at zero. */
+export function durationOnStart(remainingMs: number): number {
+  return remainingMs > 0 ? remainingMs : 1000
+}
+
+/** A shorter cycle may invalidate the round saved with an earlier setting. */
+export function roundInCycle(round: number, rounds: number): number {
+  return Number.isInteger(round) && round >= 0 && round < rounds ? round : 0
 }
 
 export function calculateNextPhase(
@@ -26,7 +34,7 @@ export function calculateNextPhase(
     }
     return { nextMode: 'short', nextRound }
   }
-  return { nextMode: 'focus', nextRound: currentRound }
+  return { nextMode: 'focus', nextRound: roundInCycle(currentRound, roundsSetting) }
 }
 
 /**
@@ -46,7 +54,7 @@ export class TimerCore {
   constructor(settings: Settings, snapshot?: Partial<TimerCoreSnapshot>) {
     this.settings = { ...settings }
     this.mode = snapshot?.mode ?? 'focus'
-    this.round = snapshot?.round ?? 0
+    this.round = roundInCycle(snapshot?.round ?? 0, settings.rounds)
     this.running = snapshot?.running ?? false
     this.endTs = snapshot?.endTs ?? null
     this.remainingMs =
@@ -73,7 +81,7 @@ export class TimerCore {
     if (this.running && this.endTs !== null) {
       return this.getSnapshot()
     }
-    const endTs = now + Math.max(1000, this.remainingMs)
+    const endTs = now + durationOnStart(this.remainingMs)
     this.endTs = endTs
     this.running = true
     this.remainingMs = Math.max(0, endTs - now)
@@ -148,11 +156,12 @@ export class TimerCore {
   }
 
   public switchMode(newMode: Mode): TimerCoreSnapshot {
-    return this.reset(newMode)
+    return newMode === this.mode ? this.getSnapshot() : this.reset(newMode)
   }
 
   public updateSettings(newSettings: Settings): TimerCoreSnapshot {
     this.settings = { ...newSettings }
+    this.round = roundInCycle(this.round, newSettings.rounds)
     if (!this.running) {
       this.remainingMs = durationOfMode(this.settings, this.mode)
     }

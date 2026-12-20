@@ -4,8 +4,9 @@
 
 @import './design/tokens.css';
 @import './features/guides/guides.css';
-@import './features/settings/settings.css';
 @import './ui/motion/motion.css';
+@import './app/shell.css';
+@import './features/timer/timer.css';
 
 /* Section 3 — base typography */
 html {
@@ -71,49 +72,6 @@ main :is(button, input, a, select) {
   z-index: 45;
   pointer-events: none;
 }
-.app-header {
-  max-width: 80rem;
-  margin: 0 auto;
-  padding: 1.25rem 1.5rem;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  border-bottom: 1px solid var(--color-line);
-}
-.app-brand { white-space: nowrap; }
-.app-utilities { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.app-utilities > * { max-width: 100%; }
-.app-nav-controls {
-  display: flex;
-  align-items: center;
-  gap: .25rem;
-  padding: .375rem 0;
-}
-.app-nav-controls > button { min-height: var(--spacing-target); }
-.app-nav-controls > button:last-child { flex-shrink: 0; }
-
-/* Equal side columns keep navigation on the timer's center line even when
-   translated account/export controls take more space than the brand. */
-@media (min-width: 768px) {
-  .app-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  }
-  .app-brand { justify-self: start; }
-  .app-nav { justify-self: center; }
-  .app-utilities { min-width: 0; max-width: 100%; justify-self: end; justify-content: flex-end; }
-  .app-utilities button { overflow-wrap: anywhere; }
-}
-/* Give the navigation its own centered row before the side controls can crowd it. */
-@media (min-width: 768px) and (max-width: 1279.98px) {
-  .app-header { grid-template-columns: minmax(0, 1fr) auto; }
-  .app-brand { grid-column: 1; grid-row: 1; }
-  .app-utilities { grid-column: 2; grid-row: 1; }
-  .app-nav { grid-column: 1 / -1; grid-row: 2; }
-}
-.timer-workspace { padding-top: 1.5rem; padding-bottom: 3rem; }
 main { overflow-wrap: anywhere; }
 .safe-notice { top: calc(var(--safe-top) + 1rem); max-width: calc(100% - 2rem); }
 .safe-toast { bottom: calc(var(--safe-bottom) + 6rem); max-width: calc(100% - 2rem); }
@@ -122,31 +80,6 @@ main { overflow-wrap: anywhere; }
 }
 .focus-viewport > svg { max-width: min(100%, 22rem); flex-shrink: 0; }
 .focus-viewport > :last-child { flex-wrap: wrap; justify-content: center; padding-bottom: 1rem; }
-
-@media (max-width: 767.98px) {
-  .app-header { padding: 1rem; gap: .5rem; }
-  .app-utilities { justify-content: flex-end; gap: .25rem; }
-  .app-nav {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    border-top: 1px solid var(--color-line);
-    background: var(--color-page);
-    padding: .25rem var(--safe-right) var(--safe-bottom) var(--safe-left);
-  }
-  .app-nav-controls { width: 100%; max-width: 24rem; padding-inline: .5rem; }
-  .app-nav-controls > button { min-height: var(--spacing-target); min-width: 0; padding-left: .5rem; padding-right: .5rem; overflow-wrap: anywhere; }
-  .app-nav-controls > button:not(:last-child) { flex: 1 1 0; }
-  .app-nav-controls > button:last-child { flex-shrink: 0; }
-  .app-shell > main { padding-bottom: calc(6rem + var(--safe-bottom)); }
-  .footer-safe-bottom { padding-bottom: calc(7rem + var(--safe-bottom)); }
-  .timer-workspace { padding-top: 1rem; padding-bottom: 1rem; }
-  .timer-dial { max-width: min(100%, 30svh); }
-}
 
 /* Fraunces optical sizing: let the variable axis work */
 .font-serif {
@@ -188,7 +121,7 @@ main { overflow-wrap: anywhere; }
     animation-duration: 0.01ms !important;
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }
 
@@ -200,7 +133,7 @@ main { overflow-wrap: anywhere; }
   animation-duration: 0.01ms !important;
   animation-delay: 0ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  transition: none !important;
 }
 
 ::selection {

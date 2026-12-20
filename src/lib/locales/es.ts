@@ -96,6 +96,7 @@ export const es = {
   "mode.focus": "Concentración",
   "mode.short": "Pausa corta",
   "mode.long": "Pausa larga",
+  "history.saveError": "No se pudo guardar el historial. Comprueba el espacio disponible e inténtalo de nuevo.",
   "timer.round": "Ronda {n} de {total}",
   "timer.start": "Iniciar",
   "timer.pause": "Pausar",

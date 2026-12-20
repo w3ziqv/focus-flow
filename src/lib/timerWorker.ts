@@ -26,10 +26,10 @@ export interface TimerTicker {
   stop: () => void
 }
 
-/**
- * Self-execution block when running inside dedicated Web Worker scope.
- */
-// SAFETY: Worker global scope check in worker context
+function tickInterval(value?: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 250
+}
+
 const isDedicatedWorker =
   typeof window === 'undefined' &&
   typeof document === 'undefined' &&
@@ -47,15 +47,11 @@ if (isDedicatedWorker) {
       if (intervalId !== null) {
         clearInterval(intervalId)
       }
-      const interval =
-        typeof data.intervalMs === 'number' && Number.isFinite(data.intervalMs) && data.intervalMs > 0
-          ? data.intervalMs
-          : 250
       intervalId = setInterval(() => {
         // SAFETY: self is a dedicated Worker instance in worker scope
         const workerSelf = self as unknown as Worker
         workerSelf.postMessage({ type: 'tick' } satisfies WorkerOutMessage)
-      }, interval)
+      }, tickInterval(data.intervalMs))
     } else if (data.type === 'stop') {
       if (intervalId !== null) {
         clearInterval(intervalId)
@@ -65,64 +61,49 @@ if (isDedicatedWorker) {
   }
 }
 
-/**
- * Creates a worker-based timer ticker with an interval fallback.
- *
- * In browser environments with Worker support, instantiates a dedicated Web Worker.
- * In headless, test, or non-worker environments, cleanly falls back to window.setInterval.
- */
+/** One heartbeat per ticker, even if a worker fails after construction. */
 export function createTimerTicker(onTick: () => void): TimerTicker {
   let worker: Worker | null = null
   let fallbackId: ReturnType<typeof setInterval> | null = null
-  let running = false
 
-  const start = (intervalMs: number = 250): void => {
-    if (running) return
-    running = true
+  const stopWorker = () => {
+    const current = worker
+    if (!current) return
+    worker = null
+    current.onmessage = current.onerror = current.onmessageerror = null
+    try {
+      current.postMessage({ type: 'stop' } satisfies WorkerInMessage)
+    } catch { /* A closed worker may reject its final message. */ }
+    try { current.terminate() } catch { /* Handlers are already detached. */ }
+  }
 
-    if (typeof Worker !== 'undefined') {
-      try {
-        if (!worker) {
-          worker = new Worker(new URL('./timerWorker.ts', import.meta.url), { type: 'module' })
-          worker.onmessage = (event: MessageEvent<WorkerOutMessage>): void => {
-            if (event.data?.type === 'tick') {
-              onTick()
-            }
-          }
-        }
-        worker.postMessage({ type: 'start', intervalMs } satisfies WorkerInMessage)
-        return
-      } catch {
-        // Fall back to window.setInterval if Worker instantiation throws (e.g. CSP restrictions)
-        if (worker) {
-          try {
-            worker.terminate()
-          } catch {
-            // Ignore worker termination errors
-          }
-          worker = null
-        }
+  const start = (intervalMs?: number): void => {
+    if (worker || fallbackId !== null) return
+    const interval = tickInterval(intervalMs)
+    const startFallback = () => {
+      stopWorker()
+      if (fallbackId === null) fallbackId = setInterval(onTick, interval)
+    }
+
+    if (typeof Worker === 'undefined') return startFallback()
+    try {
+      const current = new Worker(new URL('./timerWorker.ts', import.meta.url), { type: 'module' })
+      worker = current
+      // An old worker may still have events queued after a stop and restart.
+      current.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
+        if (worker === current && event.data?.type === 'tick') onTick()
       }
+      current.onerror = current.onmessageerror = () => {
+        if (worker === current) startFallback()
+      }
+      current.postMessage({ type: 'start', intervalMs: interval } satisfies WorkerInMessage)
+    } catch {
+      startFallback()
     }
-
-    // Fallback ticker: window.setInterval (JSDOM, headless, or worker disabled)
-    if (fallbackId !== null) {
-      clearInterval(fallbackId)
-    }
-    fallbackId = setInterval(onTick, intervalMs)
   }
 
   const stop = (): void => {
-    running = false
-    if (worker) {
-      try {
-        worker.postMessage({ type: 'stop' } satisfies WorkerInMessage)
-        worker.terminate()
-      } catch {
-        // Ignore worker termination errors
-      }
-      worker = null
-    }
+    stopWorker()
     if (fallbackId !== null) {
       clearInterval(fallbackId)
       fallbackId = null

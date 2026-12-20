@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   BackupFile,
   BackupFileV2,
@@ -8,13 +8,14 @@ import type {
   TaskPreset,
 } from '../types'
 import { exportData, exportDataString, importData, isBackupFile } from './dataPort'
-import { getSoundBlob } from './soundStore'
+import { getSoundBlob, putSound } from './soundStore'
 import {
   loadCustomSounds,
   loadInterface,
   loadLang,
   loadPresets,
   loadSessions,
+  loadSoundPreferences,
   loadSettings,
   loadStats,
   loadTheme,
@@ -22,9 +23,12 @@ import {
   saveCustomSounds,
   saveInterface,
   saveLang,
+  saveLastSyncedProjectId,
+  saveLastSyncedUid,
   savePresets,
   saveSessions,
   saveSettings,
+  saveSoundPreferences,
   saveStats,
   saveTheme,
   saveVolume,
@@ -733,5 +737,119 @@ describe('four-language backup compatibility', () => {
     expect(restored.data.lang).toBe(lang)
     expect(restored.data.sessions).toEqual([session])
     expect(restored.data.presets).toEqual([{ id: 'custom', label: 'Mi propio texto 自定义' }])
+  })
+})
+
+describe('backup read and commit boundaries', () => {
+  const rain = { id: 'rain', name: 'Rain', audio: 'data:audio/mpeg;base64,cmFpbg==' }
+  const waves = { id: 'waves', name: 'Waves', audio: 'data:audio/mpeg;base64,d2F2ZXM=' }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('takes one snapshot before awaiting audio reads', async () => {
+    saveSettings({ focus: 25, short: 5, long: 15, rounds: 4, autoStart: false })
+    saveCustomSounds([{ id: rain.id, name: rain.name }])
+    const pending = exportData()
+    saveSettings({ ...loadSettings(), focus: 45 })
+    expect((await pending).data.settings.focus).toBe(25)
+  })
+
+  it('cancels a backup when the account changes during audio reads', async () => {
+    saveLastSyncedUid('first')
+    saveCustomSounds([{ id: rain.id, name: rain.name }])
+    const pending = exportData()
+    saveLastSyncedUid('second')
+    await expect(pending).rejects.toThrow(/owner/i)
+  })
+
+  it.each([1, 2])('cancels v%i and removes staged files if the backend changes', async version => {
+    saveLastSyncedUid('same-user')
+    saveLastSyncedProjectId('old-project')
+    const backup = await exportData()
+    backup.data.settings.focus = 45
+    backup.data.sounds = [rain]
+    const before = localStorage.getItem('ff3_cloud_outbox')
+    const pending = importData(JSON.stringify({ ...backup, version }))
+    saveLastSyncedProjectId('new-project')
+    expect(await pending).toMatchObject({ success: false, reason: 'owner' })
+    expect(loadSettings().focus).toBe(25)
+    expect(localStorage.getItem('ff3_cloud_outbox')).toBe(before)
+    expect(soundBlobs.size).toBe(0)
+  })
+
+  it('keeps a privacy mask enabled while audio was being loaded', async () => {
+    const backup = await exportData()
+    backup.data.sounds = [rain]
+    const pending = importData(JSON.stringify(backup))
+    saveInterface({ ...loadInterface(), maskTaskTitlesInCloud: true })
+    expect(await pending).toMatchObject({ success: true })
+    expect(loadInterface().maskTaskTitlesInCloud).toBe(true)
+  })
+
+  it.each([1, 2])('preserves local data and removes staged audio if v%i runs out of space', async version => {
+    const backup = await exportData()
+    backup.data.sounds = [rain, waves]
+    backup.data.settings.focus = 45
+    saveCustomSounds([{ id: 'local', name: 'Kept' }])
+    soundBlobs.set('local', { name: 'Kept', blob: new Blob(['original']) })
+    vi.mocked(putSound).mockImplementationOnce(async (id, name, blob) => {
+      soundBlobs.set(id, { name, blob })
+    }).mockRejectedValueOnce(new DOMException('Quota exceeded', 'QuotaExceededError'))
+    const result = await importData(JSON.stringify({ ...backup, version }))
+    expect(result).toMatchObject({ success: false, reason: 'storage' })
+    expect(loadSettings().focus).toBe(25)
+    expect(loadCustomSounds()).toEqual([{ id: 'local', name: 'Kept' }])
+    expect([...soundBlobs.keys()]).toEqual(['local'])
+  })
+
+  it('decodes browser and legacy desktop recordings without network requests', async () => {
+    const backup = await exportData()
+    backup.data.sounds = [rain, { ...waves, audio: 'data:application/octet-stream;base64,d2F2ZXM=' }]
+    const blockedFetch = vi.fn().mockRejectedValue(new Error('Blocked by connect-src'))
+    vi.stubGlobal('fetch', blockedFetch)
+    expect(await importData(JSON.stringify(backup))).toMatchObject({ success: true })
+    expect(blockedFetch).not.toHaveBeenCalled()
+    const audio = await Promise.all(loadCustomSounds().map(sound => soundBlobs.get(sound.id)?.blob.text()))
+    expect(audio).toEqual(['rain', 'waves'])
+  })
+
+  it('round-trips an untyped native recording using multiple decode chunks', async () => {
+    const text = 'abcd'.repeat(90_001)
+    saveCustomSounds([{ id: rain.id, name: rain.name }])
+    soundBlobs.set(rain.id, { name: rain.name, blob: new Blob([text]) })
+    const serialized = await exportDataString()
+    expect(await importData(serialized)).toMatchObject({ success: true })
+    const [restored] = loadCustomSounds()
+    expect(restored.id).not.toBe(rain.id)
+    expect(await soundBlobs.get(restored.id)?.blob.text()).toBe(text)
+  })
+
+  it.each([1, 2])('restores volume for both modern and legacy readers of v%i', async version => {
+    saveSoundPreferences({ ...loadSoundPreferences(), baseTexture: 'rain', volume: 0.95 })
+    const backup = await exportData()
+    backup.data.volume = 0.12
+    expect(await importData(JSON.stringify({ ...backup, version }))).toMatchObject({ success: true })
+    expect(loadSoundPreferences()).toMatchObject({ baseTexture: 'rain', volume: 0.12 })
+    expect(loadVolume()).toBe(0.12)
+  })
+
+  it('clears a stale custom sound selection when replacing the library', async () => {
+    saveSoundPreferences({ ...loadSoundPreferences(), baseTexture: 'custom:old' })
+    const backup = await exportData()
+    expect(await importData(JSON.stringify(backup))).toMatchObject({ success: true })
+    expect(loadSoundPreferences().baseTexture).toBe('none')
+  })
+
+  it('rejects duplicate normalized session IDs before changes reach storage', async () => {
+    const backup = await exportData()
+    backup.data.settings.focus = 45
+    const session = { id: 'same', date: backup.exportedAt, minutes: 25, task: 'Original' }
+    backup.data.sessions = [session, { ...session, id: ' same ', task: 'Other' }]
+    expect(await importData(JSON.stringify(backup))).toMatchObject({ success: false })
+    expect(loadSettings().focus).toBe(25)
+    expect(loadSessions()).toEqual([])
   })
 })

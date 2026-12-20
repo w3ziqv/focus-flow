@@ -11,18 +11,18 @@ import type {
   TaskPreset,
 } from '../types'
 import {
-  MAX_SOUND_SIZE,
   isInterface,
   isSettings,
   isStats,
   isTaskPreset,
-  loadCustomSounds,
   loadInterface,
   loadLang,
-  systemLang,
+  loadLastSyncedProjectId,
+  loadLastSyncedUid,
   loadPresets,
   loadSessions,
   loadSettings,
+  loadSoundPreferences,
   loadStats,
   loadTheme,
   loadVolume,
@@ -33,12 +33,15 @@ import {
   savePresets,
   saveSessions,
   saveSettings,
+  saveSoundPreferences,
   saveStats,
   saveTheme,
   saveVolume,
+  systemLang,
   withStorageTransaction,
 } from './storage'
-import { getSoundBlob, isAudioUpload, probeAudio, putSound, deleteSound } from './soundStore'
+import { discardStagedSounds, exportSounds, stageSounds } from './dataPortAudio'
+import { isValidTheme } from './theme'
 import { isLang } from '../domain/language'
 
 export type {
@@ -51,35 +54,16 @@ export type {
   ImportError,
 }
 
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error ?? new Error('Blob read failed'))
-    reader.readAsDataURL(blob)
-  })
+function captureOwner(): () => boolean {
+  const uid = loadLastSyncedUid()
+  const project = loadLastSyncedProjectId()
+  return () => loadLastSyncedUid() === uid && loadLastSyncedProjectId() === project
 }
 
-/**
- * Snapshot of complete user state as Schema v2 portable JSON document.
- * Captures settings, stats, sessions, presets, custom sound audio, language, theme, volume, and interface prefs.
- */
+/** Read the core snapshot together, before waiting for any audio files. */
 export async function exportData(): Promise<BackupFileV2> {
-  const sounds: BackupSound[] = []
-  for (const sound of loadCustomSounds()) {
-    if (sound.dataUrl !== undefined) {
-      sounds.push({ id: sound.id, name: sound.name, audio: sound.dataUrl })
-      continue
-    }
-    try {
-      const blob = await getSoundBlob(sound.id)
-      if (blob) sounds.push({ id: sound.id, name: sound.name, audio: await blobToDataUrl(blob) })
-    } catch {
-      // Unreadable blob — the rest of the backup is worth saving without this audio.
-    }
-  }
-  return {
+  const sameOwner = captureOwner()
+  const backup: BackupFileV2 = {
     app: 'focus-flow',
     version: 2,
     exportedAt: new Date().toISOString(),
@@ -88,112 +72,107 @@ export async function exportData(): Promise<BackupFileV2> {
       stats: loadStats(),
       sessions: loadSessions(),
       presets: loadPresets(),
-      sounds,
       lang: loadLang() ?? systemLang(),
       theme: loadTheme() ?? 'light',
       volume: loadVolume(),
       interface: loadInterface(),
+      sounds: await exportSounds(),
     },
   }
+  if (!sameOwner()) throw new Error('Backup owner changed during export')
+  return backup
 }
 
-/** Formatted JSON string of exportData(). */
 export async function exportDataString(): Promise<string> {
-  const backup = await exportData()
-  return JSON.stringify(backup, null, 2)
+  return JSON.stringify(await exportData(), null, 2)
 }
 
-/** Type predicate validating if value has the envelope shape of a Focus Flow backup file (v1 or v2). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isVolume(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && value <= 1
+}
+
+/** Checks the envelope. Import validates individual records before writing. */
 export function isBackupFile(val: unknown): val is BackupFileAny {
-  if (typeof val !== 'object' || val === null || Array.isArray(val)) {
-    return false
+  if (!isRecord(val) || val.app !== 'focus-flow') return false
+  if (typeof val.exportedAt !== 'string' || Number.isNaN(Date.parse(val.exportedAt))) return false
+  const { data } = val
+  if (!isRecord(data) || !isRecord(data.settings) || !isRecord(data.stats)) return false
+  if (val.version === 1) {
+    return (data.sounds === undefined || Array.isArray(data.sounds)) &&
+      (data.lang === undefined || isLang(data.lang)) &&
+      (data.theme === undefined || isValidTheme(data.theme)) &&
+      (data.volume === undefined || isVolume(data.volume))
   }
-  const obj = val as Record<string, unknown>
-  if (obj.app !== 'focus-flow') {
-    return false
-  }
-  if (typeof obj.exportedAt !== 'string' || Number.isNaN(Date.parse(obj.exportedAt))) {
-    return false
-  }
-  if (typeof obj.data !== 'object' || obj.data === null || Array.isArray(obj.data)) {
-    return false
-  }
-  const data = obj.data as Record<string, unknown>
-
-  if (obj.version === 1) {
-    if (typeof data.settings !== 'object' || data.settings === null) return false
-    if (typeof data.stats !== 'object' || data.stats === null) return false
-    if (data.sounds !== undefined && !Array.isArray(data.sounds)) return false
-    if (data.lang !== undefined && !isLang(data.lang)) return false
-    if (
-      data.theme !== undefined &&
-      data.theme !== 'light' &&
-      data.theme !== 'dark' &&
-      data.theme !== 'obsidian' &&
-      data.theme !== 'sage' &&
-      data.theme !== 'eink'
-    )
-      return false
-    if (data.volume !== undefined && (typeof data.volume !== 'number' || data.volume < 0 || data.volume > 1)) return false
-    return true
-  }
-
-  if (obj.version === 2) {
-    if (typeof data.settings !== 'object' || data.settings === null) return false
-    if (typeof data.stats !== 'object' || data.stats === null) return false
-    if (!Array.isArray(data.sessions)) return false
-    if (!Array.isArray(data.presets)) return false
-    if (!Array.isArray(data.sounds)) return false
-    if (!isLang(data.lang)) return false
-    if (
-      data.theme !== 'light' &&
-      data.theme !== 'dark' &&
-      data.theme !== 'obsidian' &&
-      data.theme !== 'sage' &&
-      data.theme !== 'eink'
-    )
-      return false
-    if (typeof data.volume !== 'number' || data.volume < 0 || data.volume > 1) return false
-    if (typeof data.interface !== 'object' || data.interface === null) return false
-    return true
-  }
-
-  return false
-}
-
-async function restoreSounds(sounds: unknown[]): Promise<CustomSound[]> {
-  const metas: CustomSound[] = []
-  for (const entry of sounds) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const v = entry as Record<string, unknown>
-    if (typeof v.id !== 'string' || !v.id.trim() || v.id.length > 64 || typeof v.name !== 'string' || v.name.length > 200) continue
-    const audio = typeof v.audio === 'string' ? v.audio : typeof v.dataUrl === 'string' ? v.dataUrl : null
-    if (audio !== null && !audio.startsWith('data:audio/')) continue
-    // Never write over an id that may exist locally: a partially failed
-    // import must not replace existing audio. Metadata switches to the fresh
-    // ids only when the whole import commits.
-    const id = crypto.randomUUID()
-    if (audio !== null) {
-      try {
-        const blob = await (await fetch(audio)).blob()
-        if (blob.size > MAX_SOUND_SIZE || !isAudioUpload({ type: blob.type, name: v.name })) continue
-        if (!(await probeAudio(blob))) continue
-        await putSound(id, v.name, blob)
-      } catch {
-        continue
-      }
-    }
-    metas.push({ id, name: v.name })
-  }
-  return metas
-}
-
-/** Remove blobs staged by an import whose core commit failed. */
-async function discardImportedSounds(sounds: CustomSound[]): Promise<void> {
-  await Promise.allSettled(sounds.map(sound => deleteSound(sound.id)))
+  return val.version === 2 &&
+    Array.isArray(data.sessions) && Array.isArray(data.presets) && Array.isArray(data.sounds) &&
+    isLang(data.lang) && isValidTheme(data.theme) && isVolume(data.volume) && isRecord(data.interface)
 }
 
 export const MAX_BACKUP_SIZE_BYTES: number = 250 * 1024 * 1024
+
+function sizeError(): ImportError {
+  return { success: false, reason: 'size', error: 'Backup file exceeds maximum allowed size (250 MB)' }
+}
+
+function ownerError(): ImportError {
+  return { success: false, reason: 'owner', error: 'Backup owner changed during import' }
+}
+
+export async function importBackupFile(file: File): Promise<ImportResult> {
+  if (file.size > MAX_BACKUP_SIZE_BYTES) return sizeError()
+  const sameOwner = captureOwner()
+  let text: string
+  try {
+    text = await file.text()
+  } catch {
+    return { success: false, error: 'Backup file could not be read' }
+  }
+  if (!sameOwner()) return ownerError()
+  return importData(text)
+}
+
+/** Reconcile the legacy volume key with the preferences the player actually reads. */
+function restoreAudio(volume: number | undefined, sounds: CustomSound[] | null): void {
+  if (volume === undefined && sounds === null) return
+  const prefs = loadSoundPreferences()
+  if (sounds !== null) {
+    saveCustomSounds(sounds)
+    // The replacement library has fresh IDs. A previous selection is now stale.
+    if (prefs.baseTexture.startsWith('custom:')) prefs.baseTexture = 'none'
+  }
+  if (volume !== undefined) prefs.volume = volume
+  saveSoundPreferences(prefs)
+  if (volume !== undefined) saveVolume(volume)
+}
+
+async function commitBackup(
+  sounds: unknown[] | null,
+  volume: number | undefined,
+  count: number,
+  apply: () => void,
+): Promise<ImportResult> {
+  const sameOwner = captureOwner()
+  const staged: CustomSound[] = []
+  let saved = false
+  try {
+    if (sounds?.length) await stageSounds(sounds, staged)
+    if (!sameOwner()) return ownerError()
+    saved = withStorageTransaction(() => {
+      restoreAudio(volume, sounds === null ? null : staged)
+      apply()
+    })
+    if (saved) return { success: true, count }
+  } catch {
+    // A failed recording write must also roll back earlier staged files.
+  } finally {
+    if (!saved) await discardStagedSounds(staged)
+  }
+  return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
+}
 
 /**
  * Safely parses JSON with strict boundary validation, prototype pollution detection,
@@ -207,7 +186,7 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
 
   // Guard against massive JSON files crashing the thread (max 250 MB)
   if (raw.length > maxSizeBytes || new Blob([raw]).size > maxSizeBytes) {
-    return { success: false, error: 'Backup file exceeds maximum allowed size (250 MB)' }
+    return sizeError()
   }
 
   let protoPollutionDetected = false
@@ -228,11 +207,11 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     return { success: false, error: 'Security violation: prototype pollution payload detected' }
   }
 
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     return { success: false, error: 'Invalid backup file: root must be an object' }
   }
 
-  const file = parsed as Record<string, unknown>
+  const file = parsed
 
   if (file.app !== 'focus-flow') {
     return { success: false, error: "Unsupported application: expected 'focus-flow'" }
@@ -247,59 +226,30 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     return { success: false, error: 'Invalid backup file: missing or invalid exportedAt timestamp' }
   }
 
-  if (typeof file.data !== 'object' || file.data === null || Array.isArray(file.data)) {
+  if (!isRecord(file.data)) {
     return { success: false, error: 'Invalid backup file: missing or malformed data payload' }
   }
 
-  const data = file.data as Record<string, unknown>
+  const data = file.data
 
-  // Version 1: restores settings, stats, sounds, lang, theme, volume
-  // Preserves existing sessions, presets, and interface without data loss or exceptions.
+  // Legacy files can contain only a subset of settings and no history.
   if (file.version === 1) {
-    const sounds = Array.isArray(data.sounds) ? await restoreSounds(data.sounds) : null
-    const saved = withStorageTransaction(() => {
-      if (data.settings !== undefined) {
-        const sanitizedSettings = isSettings(data.settings)
-        if (sanitizedSettings) {
-          saveSettings(sanitizedSettings)
-        }
-      }
-
-      if (data.stats !== undefined) {
-        const sanitizedStats = isStats(data.stats)
-        if (sanitizedStats) {
-          saveStats(sanitizedStats)
-        }
-      }
-
-      if (isLang(data.lang)) {
-        saveLang(data.lang)
-      }
-
-      if (
-        data.theme === 'dark' ||
-        data.theme === 'light' ||
-        data.theme === 'obsidian' ||
-        data.theme === 'sage' ||
-        data.theme === 'eink'
-      ) {
-        saveTheme(data.theme)
-      }
-
-      if (typeof data.volume === 'number' && Number.isFinite(data.volume)) {
-        saveVolume(Math.min(1, Math.max(0, data.volume)))
-      }
-      if (sounds !== null) saveCustomSounds(sounds)
+    const sounds = Array.isArray(data.sounds) ? data.sounds : null
+    const volume = typeof data.volume === 'number' && Number.isFinite(data.volume)
+      ? Math.min(1, Math.max(0, data.volume))
+      : undefined
+    return commitBackup(sounds, volume, 0, () => {
+      const settings = isRecord(data.settings) && isSettings(data.settings)
+      const stats = isStats(data.stats)
+      if (settings) saveSettings(settings)
+      if (stats) saveStats(stats)
+      if (isLang(data.lang)) saveLang(data.lang)
+      if (isValidTheme(data.theme)) saveTheme(data.theme)
     })
-    if (!saved) {
-      await discardImportedSounds(sounds ?? [])
-      return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
-    }
-    return { success: true, count: 0 }
   }
 
   // Version 2: validates and sanitizes all fields and persists to storage
-  if (typeof data.settings !== 'object' || data.settings === null || Array.isArray(data.settings)) {
+  if (!isRecord(data.settings)) {
     return { success: false, error: 'Invalid backup file: missing or invalid settings' }
   }
   const settings = isSettings(data.settings)
@@ -307,7 +257,7 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     return { success: false, error: 'Invalid backup file: settings failed validation' }
   }
 
-  if (typeof data.stats !== 'object' || data.stats === null || Array.isArray(data.stats)) {
+  if (!isRecord(data.stats)) {
     return { success: false, error: 'Invalid backup file: missing or invalid stats' }
   }
   const stats = isStats(data.stats)
@@ -319,11 +269,16 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     return { success: false, error: 'Invalid backup file: sessions must be an array' }
   }
   const sanitizedSessions: SessionLogEntryV2[] = []
+  const sessionIds = new Set<string>()
   for (const item of data.sessions) {
     const sanitized = sanitizeSessionEntry(item)
     if (!sanitized) {
       return { success: false, error: 'Invalid backup file: corrupted session entry detected' }
     }
+    if (sessionIds.has(sanitized.id)) {
+      return { success: false, error: 'Invalid backup file: duplicate session ID' }
+    }
+    sessionIds.add(sanitized.id)
     sanitizedSessions.push(sanitized)
   }
 
@@ -339,17 +294,13 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     sanitizedPresets.push(sanitized)
   }
 
-  if (typeof data.interface !== 'object' || data.interface === null || Array.isArray(data.interface)) {
+  if (!isRecord(data.interface)) {
     return { success: false, error: 'Invalid backup file: interface must be an object' }
   }
   const interfacePrefs = isInterface(data.interface)
   if (!interfacePrefs) {
     return { success: false, error: 'Invalid backup file: interface failed validation' }
   }
-  // Importing a backup may enable the task-title mask but never disable it:
-  // only an explicit decision in settings can turn protection off.
-  const safeInterface = { ...interfacePrefs, maskTaskTitlesInCloud: loadInterface().maskTaskTitlesInCloud || interfacePrefs.maskTaskTitlesInCloud === true }
-
   if (!Array.isArray(data.sounds)) {
     return { success: false, error: 'Invalid backup file: sounds must be an array' }
   }
@@ -357,40 +308,24 @@ export async function importData(raw: string, maxSizeBytes: number = MAX_BACKUP_
     return { success: false, error: 'Invalid backup file: unsupported language' }
   }
 
-  if (
-    data.theme !== 'light' &&
-    data.theme !== 'dark' &&
-    data.theme !== 'obsidian' &&
-    data.theme !== 'sage' &&
-    data.theme !== 'eink'
-  ) {
+  if (!isValidTheme(data.theme)) {
     return { success: false, error: 'Invalid backup file: theme must be "light" or "dark" (or obsidian, sage, eink)' }
   }
-
-  if (typeof data.volume !== 'number' || !Number.isFinite(data.volume) || data.volume < 0 || data.volume > 1) {
+  if (!isVolume(data.volume)) {
     return { success: false, error: 'Invalid backup file: volume must be a number between 0 and 1' }
   }
 
-  // Commit core fields together, including the outbox. Failed writes must not
-  // publish a partially imported snapshot or report success.
-  const lang = data.lang, theme = data.theme, volume = data.volume
-  const sounds = await restoreSounds(data.sounds)
-  const saved = withStorageTransaction(() => {
+  const { lang, theme } = data
+  return commitBackup(data.sounds, data.volume, sanitizedSessions.length, () => {
+    // Only an explicit preference change may turn masking off. Check again
+    // at commit time in case the user enabled it while files were loading.
+    const maskTaskTitlesInCloud = loadInterface().maskTaskTitlesInCloud === true || interfacePrefs.maskTaskTitlesInCloud === true
     saveSettings(settings)
     saveStats(stats)
     saveSessions(sanitizedSessions)
     savePresets(sanitizedPresets)
-    saveInterface(safeInterface)
+    saveInterface({ ...interfacePrefs, maskTaskTitlesInCloud })
     saveLang(lang)
     saveTheme(theme)
-    saveVolume(volume)
-    saveCustomSounds(sounds)
   })
-  if (!saved) {
-    await discardImportedSounds(sounds)
-    return { success: false, reason: 'storage', error: 'Backup could not be saved: storage is unavailable or full' }
-  }
-
-  return { success: true, count: sanitizedSessions.length }
 }
-

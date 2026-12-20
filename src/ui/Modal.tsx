@@ -8,13 +8,14 @@ import { useDialogFocus } from './useDialogFocus'
 interface ModalProps {
   open: boolean
   title: string
+  descriptionId?: string
   onClose: () => void
   children: ReactNode
   className?: string
 }
 
-export function Modal({ open, title, onClose, children, className = '' }: ModalProps): React.JSX.Element | null {
-  const {t} = useI18n()
+export function Modal({ open, title, descriptionId, onClose, children, className = '' }: ModalProps): React.JSX.Element | null {
+  const { t } = useI18n()
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   useDialogFocus(open, panelRef, onClose)
@@ -29,6 +30,7 @@ export function Modal({ open, title, onClose, children, className = '' }: ModalP
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={descriptionId}
         tabIndex={-1}
         className={`dialog-panel ${className}`}
       >

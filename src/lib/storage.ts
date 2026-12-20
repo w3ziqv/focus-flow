@@ -91,11 +91,12 @@ interface StorageWriteTransaction {
 }
 let storageTransaction: StorageWriteTransaction | null = null
 
-/** Synchronous import boundary; current-page notifications follow a complete commit. */
+/** Publish current-page notifications only after every synchronous write succeeds. */
 export function withStorageTransaction(work: () => void): boolean {
   if (storageTransaction) throw new Error('Nested storage transactions are unsupported')
   const transaction: StorageWriteTransaction = { before: new Map(), changed: new Set(), failed: false }
-  const storage = getPersistence()
+  let storage: ReturnType<typeof getPersistence>
+  try { storage = getPersistence() } catch { return false }
   storageTransaction = transaction
   try {
     work()
@@ -121,6 +122,17 @@ export function withStorageTransaction(work: () => void): boolean {
   }
   for (const key of transaction.changed) window.dispatchEvent(new CustomEvent('focus-flow:storage', { detail: key }))
   return true
+}
+
+/** A history write can be part of a larger restore, completion or deletion. */
+export function commitHistory(work: () => void): boolean {
+  if (storageTransaction) {
+    if (!storageTransaction.failed) work()
+    return !storageTransaction.failed
+  }
+  const saved = withStorageTransaction(work)
+  if (!saved) window.dispatchEvent(new CustomEvent('focus-flow:persistence', { detail: 'history-write-failed' }))
+  return saved
 }
 
 function write(key: string, value: unknown, cloudValue: unknown = value): boolean {
@@ -421,16 +433,15 @@ export function saveSessions(sessions: SessionLogEntryV2[]): boolean {
   const sanitized: SessionLogEntryV2[] = sessions
     .map(isSessionEntry)
     .filter((e): e is SessionLogEntryV2 => e !== null)
-  return write(KEYS.sessions, sanitized.slice(0, MAX_SESSIONS), sanitized)
+  return commitHistory(() => write(KEYS.sessions, sanitized.slice(0, MAX_SESSIONS), sanitized))
 }
 
 export function addSession(entry: SessionLogEntryV2): SessionLogEntryV2[] {
   const sanitized = isSessionEntry(entry)
   const existing = loadSessions()
-  if (sanitized && existing.some(session => session.id === sanitized.id)) return existing
-  const updated = sanitized ? [sanitized, ...existing].slice(0, MAX_SESSIONS) : existing.slice(0, MAX_SESSIONS)
-  saveSessions(updated)
-  return updated
+  if (!sanitized || existing.some(session => session.id === sanitized.id)) return existing
+  const updated = [sanitized, ...existing].slice(0, MAX_SESSIONS)
+  return saveSessions(updated) ? updated : existing
 }
 
 export function updateSessionTask(id: string, task: string | null): SessionLogEntryV2[] {
@@ -455,10 +466,7 @@ export function updateSessionTask(id: string, task: string | null): SessionLogEn
     return entry
   })
 
-  if (modified) {
-    saveSessions(updated)
-  }
-  return updated
+  return modified && saveSessions(updated) ? updated : sessions
 }
 
 export function deleteSession(id: string): {
@@ -478,13 +486,10 @@ export function deleteSession(id: string): {
 
   const deleted = sessions[targetIndex]
   const updated = sessions.filter((_, idx) => idx !== targetIndex)
-  saveSessions(updated)
-  addTombstone(targetId)
-
-  return {
-    sessions: updated,
-    deleted,
-  }
+  const saved = commitHistory(() => {
+    if (saveSessions(updated)) addTombstone(targetId)
+  })
+  return saved ? { sessions: updated, deleted } : { sessions, deleted: null }
 }
 
 export const THIRTY_DAYS_MS: number = 30 * 24 * 60 * 60 * 1000
@@ -517,11 +522,15 @@ export function saveTombstones(tombstones: SessionTombstone[]): void {
   const replicaKey = replicaStorageKey(loadLastSyncedUid(), loadLastSyncedProjectId())
   const replica = store.getItem(replicaKey)
   const device = store.getItem('ff3_device')
-  write(KEYS.tombstones, sanitized)
+  if (!write(KEYS.tombstones, sanitized)) return
   if (replica && device) {
     try {
       let document = JSON.parse(replica) as ReplicaDocument
       for (const item of sanitized) document = setReplicaValue(document, `session:${item.id}`, null, device, true)
+      // Roll this deletion back too if a later aggregate write fails.
+      if (storageTransaction && !storageTransaction.before.has(replicaKey)) {
+        storageTransaction.before.set(replicaKey, replica)
+      }
       store.setItem(replicaKey, canonical(document))
     } catch (error) {
       // Keep the ordinary deletion durable even if P2P metadata needs recovery.
@@ -891,6 +900,7 @@ export function isInterface(value: unknown): InterfacePrefs | null {
     reduceMotion: v.reduceMotion === true,
     showGreeting: v.showGreeting !== false,
   }
+  if (typeof v.landscape === 'boolean') res.landscape = v.landscape
   if (v.shortcuts !== undefined) {
     const shortcuts = isShortcutKeymap(v.shortcuts)
     if (shortcuts) res.shortcuts = shortcuts

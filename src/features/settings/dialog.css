@@ -1,0 +1,61 @@
+.dialog-panel.settings-dialog {
+  max-width: 31rem;
+  padding: clamp(1rem, 5vw, 1.625rem);
+  background: var(--color-card);
+}
+
+.settings-dialog > h2 {
+  margin-bottom: 1.25rem;
+  font-size: clamp(1.45rem, 5vw, 1.75rem);
+  letter-spacing: -.025em;
+  line-height: 1.2;
+}
+
+.settings-intro {
+  margin-bottom: 1.25rem;
+  color: var(--color-ink-2);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.settings-label {
+  margin-bottom: .5rem;
+  color: var(--color-ink-2);
+  font-size: var(--text-label);
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.settings-switches {
+  display: grid;
+  padding: .25rem .875rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-elevated);
+}
+
+.settings-switches > span {
+  justify-content: space-between;
+  min-height: 3rem;
+}
+
+.settings-switches > span + span {
+  border-top: 1px solid var(--color-line);
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .5rem;
+  margin-top: 1.25rem;
+}
+
+.settings-success, .settings-error {
+  margin-top: .75rem;
+  color: var(--color-accent-strong);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.settings-error { color: var(--color-danger); }

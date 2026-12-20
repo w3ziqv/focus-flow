@@ -1,88 +1,53 @@
-import { useId } from 'react'
 import { Search, X } from 'lucide-react'
 import { useI18n } from '../../lib/i18n'
+import type { HistoryFilters } from './history'
 
 interface SearchFilterWellProps {
-  query: string
-  onQueryChange: (query: string) => void
-  dateFilter: string
-  onDateFilterChange: (date: string) => void
-  totalCount: number
-  filteredCount: number
+  filters: HistoryFilters
+  onChange: (filters: HistoryFilters) => void
 }
 
-export function SearchFilterWell({
-  query,
-  onQueryChange,
-  dateFilter,
-  onDateFilterChange,
-  totalCount,
-  filteredCount,
-}: SearchFilterWellProps): React.JSX.Element {
+const field = 'min-h-target min-w-0 rounded-control border border-line bg-card py-2 text-base text-ink focus:border-[var(--ac)] sm:text-body-sm'
+
+export function SearchFilterWell({ filters, onChange }: SearchFilterWellProps): React.JSX.Element {
   const { t } = useI18n()
-  const searchInputId = useId()
-  const dateInputId = useId()
-
-  const hasFilter = query.trim().length > 0 || dateFilter.length > 0
-
-  const handleClear = () => {
-    onQueryChange('')
-    onDateFilterChange('')
-  }
-
   return (
-    <div className="space-y-3">
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1">
-          <label htmlFor={searchInputId} className="sr-only">
-            {t('log.searchPlaceholder')}
-          </label>
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-ink-3"
-            aria-hidden="true"
-          />
-          <input
-            id={searchInputId}
-            type="search"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder={t('log.searchPlaceholder')}
-            className="min-h-target w-full rounded-xl border border-line-subtle bg-sunken py-2 pl-9 pr-3 text-[14px] text-ink placeholder:text-ink-3 focus:border-[var(--ac)]"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label htmlFor={dateInputId} className="sr-only">
-            {t('log.dateFilter')}
-          </label>
-          <input
-            id={dateInputId}
-            type="date"
-            value={dateFilter}
-            onChange={(e) => onDateFilterChange(e.target.value)}
-            className="min-h-target min-w-0 rounded-xl border border-line-subtle bg-sunken px-3 py-2 text-[13px] text-ink focus:border-[var(--ac)]"
-          />
-
-          {hasFilter && (
-            <button
-              type="button"
-              onClick={handleClear}
-              className="inline-flex items-center gap-1 rounded-xl border border-line px-2.5 py-2 text-[12px] font-medium text-ink-2 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-[var(--ac)]"
-            >
-              <X className="size-3.5" aria-hidden="true" />
-              <span>{t('log.clearFilter')}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between text-[12px] text-ink-3">
-        <span>
-          {hasFilter
-            ? t('log.filterResults', { filtered: filteredCount, total: totalCount })
-            : t('log.totalSessions', { count: totalCount })}
-        </span>
-      </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="relative min-w-0 basis-full sm:flex-1">
+        <span className="sr-only">{t('log.searchPlaceholder')}</span>
+        <Search
+          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-2"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          value={filters.query}
+          placeholder={t('log.searchPlaceholder')}
+          onChange={event => onChange({ ...filters, query: event.target.value })}
+          className={`${field} w-full pr-3 pl-10 placeholder:text-ink-2`}
+        />
+      </label>
+      <label className="min-w-0 flex-1 sm:flex-none">
+        <span className="sr-only">{t('log.dateFilter')}</span>
+        <input
+          type="date"
+          value={filters.date}
+          onChange={event => onChange({ ...filters, date: event.target.value })}
+          className={`${field} w-full px-3`}
+        />
+      </label>
+      {(filters.query || filters.date) && (
+        <button
+          type="button"
+          aria-label={t('log.clearFilter')}
+          title={t('log.clearFilter')}
+          onClick={() => onChange({ query: '', date: '' })}
+          className="inline-flex min-h-target min-w-target items-center justify-center gap-2 rounded-control text-body-sm font-medium text-ink-2 hover:bg-sunken md:px-3"
+        >
+          <X size={16} aria-hidden="true" />
+          <span className="hidden md:inline">{t('log.clearFilter')}</span>
+        </button>
+      )}
     </div>
   )
 }

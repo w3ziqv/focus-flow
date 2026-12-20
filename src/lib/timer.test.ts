@@ -2,7 +2,10 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTimerEngine } from './timer'
 import { applyRemote } from './sync/outbox'
-import { DEFAULT_SETTINGS, loadSessions, loadStats, saveSettings, saveStats, saveSession, loadSession, saveLastSyncedUid, saveLastSyncedProjectId } from './storage'
+import {
+  DEFAULT_SETTINGS, loadSessions, loadStats, saveGoals, saveSettings, saveStats,
+  saveSession, loadSession, saveLastSyncedUid, saveLastSyncedProjectId,
+} from './storage'
 import { audio } from './audio'
 import type { Settings } from '../types'
 
@@ -240,7 +243,7 @@ describe('useTimerEngine', () => {
     expect(result.current.remainingMs).toBe(DEFAULT_SETTINGS.focus * MIN - 5_000)
   })
 
-  it('pause keeps the remaining time and stop the countdown', () => {
+  it('pause keeps the remaining time and stops the countdown', () => {
     const { result } = renderHook(() => useTimerEngine())
     act(() => {
       result.current.start()
@@ -251,6 +254,100 @@ describe('useTimerEngine', () => {
     act(() => vi.advanceTimersByTime(30_000))
     expect(result.current.remainingMs).toBe(atPause)
     expect(result.current.running).toBe(false)
+  })
+
+  it.each(['focus', 'short'] as const)('settles an expired %s instead of persisting a pause at zero', mode => {
+    saveSettings(fastSettings())
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.switchMode(mode))
+    act(() => result.current.start())
+    const deadline = loadSession()!.endTs!
+    // The deadline arrived between heartbeats, before the next worker tick.
+    vi.setSystemTime(deadline)
+    act(() => result.current.pause())
+    const nextMode = mode === 'focus' ? 'short' : 'focus'
+    expect(result.current.lastEvent?.kind).toBe(mode === 'focus' ? 'focus' : 'break')
+    expect(result.current.mode).toBe(nextMode)
+    expect(loadSession()).toMatchObject({ mode: nextMode, running: false, remainingMs: MIN })
+    act(() => window.dispatchEvent(new Event('pageshow')))
+    expect(loadSessions()).toHaveLength(mode === 'focus' ? 1 : 0)
+  })
+
+  it('resumes with the exact remaining fraction of the last second', () => {
+    saveSettings(fastSettings())
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.start())
+    const original = loadSession()!
+    vi.setSystemTime(original.endTs! - 125)
+    act(() => result.current.pause())
+    expect(result.current.remainingMs).toBe(125)
+    vi.setSystemTime(original.endTs! + 1_000)
+    act(() => result.current.start())
+    const newDeadline = Date.now() + 125
+    expect(loadSession()).toMatchObject({ id: original.id, endTs: newDeadline, remainingMs: 125 })
+    act(() => vi.advanceTimersByTime(250))
+    expect(loadSessions()[0]).toMatchObject({ id: original.id, date: new Date(newDeadline).toISOString() })
+  })
+
+  it('refreshes the time immediately on wake before the next tick', () => {
+    saveSettings(fastSettings())
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.start())
+    vi.setSystemTime(loadSession()!.endTs! - 7_123)
+    act(() => window.dispatchEvent(new Event('pageshow')))
+    expect(result.current.remainingMs).toBe(7_123)
+    expect(result.current.running).toBe(true)
+  })
+
+  it('keeps progress when the running mode is selected again', () => {
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.start())
+    const original = loadSession()
+    act(() => vi.advanceTimersByTime(5_000))
+    act(() => result.current.switchMode('focus'))
+    expect(result.current.running).toBe(true)
+    expect(result.current.remainingMs).toBe(DEFAULT_SETTINGS.focus * MIN - 5_000)
+    expect(loadSession()).toEqual(original)
+  })
+
+  it.each(['idle', 'running', 'paused'])('restores preferences from a backup while %s', state => {
+    saveSettings(fastSettings())
+    const { result, unmount } = renderHook(() => useTimerEngine())
+    act(() => result.current.setTask('Ongoing work'))
+    if (state !== 'idle') act(() => result.current.start())
+    act(() => vi.advanceTimersByTime(5_000))
+    if (state === 'paused') act(() => result.current.pause())
+    const original = loadSession()!
+    const imported = fastSettings({ focus: 41, short: 7 })
+    const goals = { enabled: true, dailyTargetMinutes: 82 }
+    saveSettings(imported)
+    saveGoals(goals)
+    act(() => result.current.refreshPreferences())
+    expect(result.current.goals).toEqual(goals)
+    expect(result.current.remainingMs).toBe(state === 'idle' ? 41 * MIN : MIN - 5_000)
+    expect(loadSession()).toMatchObject({ endTs: original.endTs, running: original.running, task: original.task })
+    if (state !== 'idle') expect(loadSession()!.id).toBe(original.id)
+
+    unmount()
+    const restored = renderHook(() => useTimerEngine())
+    expect(restored.result.current.totalMs).toBe(state === 'idle' ? 41 * MIN : MIN)
+    if (state === 'paused') act(() => restored.result.current.start())
+    if (state === 'idle') return
+    act(() => vi.advanceTimersByTime(MIN))
+    expect(loadSessions()[0]).toMatchObject({ minutes: 1, task: 'Ongoing work' })
+    expect(restored.result.current.settings).toEqual(imported)
+    expect(restored.result.current.remainingMs).toBe(7 * MIN)
+  })
+
+  it('starts a new cycle when fewer rounds are selected than have already elapsed', () => {
+    saveSettings(fastSettings())
+    const { result } = renderHook(() => useTimerEngine())
+    act(() => result.current.skip())
+    act(() => result.current.skip())
+    expect(result.current.round).toBe(1)
+    act(() => result.current.updateSettings(fastSettings({ rounds: 1 })))
+    expect(result.current.round).toBe(0)
+    expect(loadSession()?.round).toBe(0)
   })
 
   it('completing a focus session records stats and moves to a short break', () => {

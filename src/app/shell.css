@@ -1,0 +1,118 @@
+.app-shell {
+  --header-height: 5.25rem;
+  --nav-height: 0px;
+}
+.app-header {
+  min-height: var(--header-height);
+  max-width: 100rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  margin: 0 auto;
+  padding-inline: clamp(1rem, 3vw, 3.5rem);
+}
+.app-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: 1.5rem;
+  font-weight: 540;
+  letter-spacing: -.045em;
+  white-space: nowrap;
+}
+.app-brand svg { color: var(--color-accent-fill); flex-shrink: 0; }
+.app-nav-controls,
+.app-utilities,
+.app-header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.app-nav-controls { gap: .25rem; }
+.app-header button {
+  border-radius: 2rem;
+  color: var(--color-ink-2);
+  min-height: var(--spacing-target);
+  min-width: var(--spacing-target);
+}
+.app-header button:hover {
+  color: var(--color-ink);
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+}
+.app-nav-controls button {
+  font-size: .9375rem;
+  font-weight: 550;
+  padding-inline: 1rem;
+  gap: .5rem;
+}
+.app-nav-controls button[aria-current] {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+}
+.app-utilities {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+}
+.app-utilities .app-sync { min-width: var(--spacing-target); overflow: hidden; }
+.app-sync > .font-sans { color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-sync > svg { width: 17px; height: 17px; color: inherit; flex-shrink: 0; }
+.app-utilities button:not(.app-sync) { flex-shrink: 0; }
+@media (max-width: 68rem) {
+  .app-sync > .font-sans { display: none; }
+  .app-nav-controls button { padding-inline: .75rem; }
+  .app-utilities .app-sync { padding: 0; }
+}
+@media (min-width: 48rem) and (max-width: 57rem) {
+  .app-nav-controls button { padding-inline: .5rem; }
+  .app-nav-controls svg { display: none; }
+  .app-header { padding-inline: .5rem; }
+}
+@media (max-height: 48rem) {
+  .app-shell { --header-height: 4.25rem; }
+}
+@media (max-width: 47.999rem) {
+  .app-shell { --header-height: 4rem; --nav-height: 4.25rem; }
+  .app-header { display: flex; justify-content: space-between; padding-inline: .875rem; }
+  .app-brand { font-size: 1.25rem; gap: .375rem; }
+  .app-brand svg { width: 30px; height: 30px; }
+  .app-nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 40;
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+    border-top: 1px solid var(--color-line);
+    background: var(--color-card);
+  }
+  .app-nav-controls {
+    margin: auto;
+    max-width: 28rem;
+    min-height: calc(var(--nav-height) - 1px);
+    padding: .25rem .5rem;
+  }
+  .app-nav-controls button {
+    flex: 1;
+    flex-direction: column;
+    font-size: .78rem;
+    line-height: 1.15;
+    gap: .375rem;
+    min-height: 3.375rem;
+    padding-inline: .125rem;
+    border-radius: var(--radius-control);
+  }
+  .app-nav-controls svg { height: 20px; width: 20px; }
+  .app-shell > main { padding-bottom: calc(var(--nav-height) + var(--safe-bottom)); }
+  .footer-safe-bottom { padding-bottom: calc(7rem + var(--safe-bottom)); }
+}
+@media (max-width: 22rem) {
+  .app-header { padding-inline: .5rem; }
+  .app-brand { font-size: 1.125rem; gap: .25rem; }
+  .app-brand svg { width: 25px; }
+}
+/* CSS zoom and landscape safe areas can shrink the header before the viewport breakpoint. */
+.app-header { container: header / inline-size; }
+@container header (max-width: 46rem) {
+  .app-nav { grid-row: 2; grid-column: 1 / -1; }
+  .app-utilities { grid-column: 3; }
+  .app-sync > .font-sans { display: none; }
+}

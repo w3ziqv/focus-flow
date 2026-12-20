@@ -23,13 +23,16 @@ try {
   const errors=[]
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url)
-  await page.getByRole('button',{name:'Close',exact:true}).click()
+  await page.getByRole('button', {name: 'Start', exact: true}).waitFor()
   // A failed installation must fail the test instead of waiting forever on ready.
   await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active), null, {timeout:30_000})
   await page.reload()
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   await context.setOffline(true)
   await page.reload()
+  await page.getByRole('button', {name: 'Quick tour'}).click()
+  await page.getByRole('dialog', {name: 'Time for one task'}).waitFor()
+  await page.getByRole('button', {name: 'Close', exact: true}).click()
   const recordings = await page.evaluate(async () => {
     const ctx = new AudioContext()
     try {
@@ -96,7 +99,6 @@ try {
   const recoveryContext = await browser.newContext({serviceWorkers: 'block'})
   const recovery = await recoveryContext.newPage()
   await recovery.goto(url)
-  await recovery.getByRole('button', {name: 'Close', exact: true}).click()
   const recoveryTask = recovery.getByRole('textbox', {name: 'What are you working on?'})
   await recoveryTask.fill('TEST retained during chunk recovery')
   await recoveryTask.blur()

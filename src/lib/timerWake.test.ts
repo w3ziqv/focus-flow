@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTimerEngine } from './timer'
-import { loadSessions, saveLang, saveSession, saveSettings, saveWebhookSettings } from './storage'
+import { loadSessions, loadStats, saveLang, saveSession, saveSettings, saveStats, saveWebhookSettings } from './storage'
+import { PENDING_PAUSE_PREFIX } from './timerPause'
 import type { SessionSnapshotV2, Settings } from '../types'
 
 describe('useTimerEngine: Cold-Start Wake & Webhook Integration', () => {
@@ -13,6 +14,38 @@ describe('useTimerEngine: Cold-Start Wake & Webhook Integration', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it.each(['midnight', 'wake'])('refreshes daily and weekly totals on %s without losing history', trigger => {
+    const sunday = new Date(2026, 9, 25, 23, 59, 59)
+    vi.setSystemTime(sunday)
+    const history = { [sunday.toDateString()]: 25 }
+    saveStats({ ...loadStats(), history, today: 1, week: 3, minutes: 75 })
+    const { result } = renderHook(() => useTimerEngine())
+    expect(result.current.stats.today).toBe(1)
+    if (trigger === 'midnight') {
+      act(() => vi.advanceTimersByTime(1_000))
+    } else {
+      vi.setSystemTime(new Date(2026, 9, 26, 7))
+      act(() => window.dispatchEvent(new Event('focus')))
+    }
+    expect(result.current.stats).toMatchObject({
+      today: 0, week: 0, minutes: 75, history, date: new Date().toDateString(),
+    })
+  })
+
+  it('ignores a pause left by an older client after the deadline', () => {
+    const endTs = Date.now() - 100
+    const key = `${PENDING_PAUSE_PREFIX}${endTs}:late`
+    saveSession({
+      id: 'late', mode: 'focus', round: 0, running: true, endTs,
+      remainingMs: 200, task: 'Last step', taskDone: false,
+    })
+    localStorage.setItem(key, String(endTs + 1))
+    const { result } = renderHook(() => useTimerEngine())
+    expect(result.current.mode).toBe('short')
+    expect(loadSessions().map(entry => entry.id)).toEqual(['late'])
+    expect(localStorage.getItem(key)).toBeNull()
   })
 
   it('reconciles expired focus session on cold mount and surfaces wake notice', () => {

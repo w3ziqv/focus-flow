@@ -61,7 +61,9 @@ try {
   await page.getByRole('button', { name: 'Pause', exact: true }).waitFor()
   // An active worker may still be activating; keep its first client alive until claim completes.
   await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated' && Boolean(navigator.serviceWorker.controller), null, { timeout: 30_000 })
-  await page.reload()
+  // A normal second navigation must be controlled by the installed reference worker.
+  // A browser reload during the initial claim can bypass that worker.
+  await page.goto(url)
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   // Persist a non-default locale through the same UI used by existing users.
   await page.getByRole('button', { name: 'App', exact: true }).click()
@@ -108,7 +110,7 @@ try {
   await page.locator('.guide-article-row').last().click()
   await page.locator('.guide-article h1').waitFor()
   await page.getByRole('button', { name: pl['stats.view'], exact: true }).click()
-  await page.getByRole('listitem').getByText('History before dependency migration', { exact: true }).waitFor()
+  await page.getByRole('region', { name: pl['log.title'], exact: true }).getByRole('listitem').getByText('History before dependency migration', { exact: true }).waitFor()
   const topics = await readConstant('src/lib/topics.ts', 'TOPICS')
   report.offlineAssets = await page.evaluate(async topics => {
     let covers = 0
