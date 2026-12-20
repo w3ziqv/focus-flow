@@ -15,7 +15,6 @@ import { audioSubsystem } from '../lib/audioSubsystem'
 import { accentStyle } from '../lib/accent'
 import {
   loadInterface,
-  loadOnboardingDone,
   loadTheme,
   saveInterface,
   saveTheme,
@@ -28,40 +27,28 @@ import { FocusOverlay } from '../features/timer/FocusOverlay'
 import { InstallPrompt } from '../app/InstallPrompt'
 import { Onboarding } from '../app/Onboarding'
 import { PillButton } from '../ui/PillButton'
-import { Dial } from '../features/timer/Dial'
+import { SessionDial } from '../features/timer/Dial'
 import { TimerView } from '../views/TimerView'
 import { MotionSurface } from '../ui/motion/MotionSurface'
 import { applyTheme } from '../lib/theme'
 
-interface LoadedViews {
-  tips?: typeof import('../views/GuidesView').default
-  stats?: typeof import('../views/StatsView').default
-}
-const viewLoaders = { tips: () => import('../views/GuidesView'), stats: () => import('../views/StatsView') }
-
-type View = 'timer' | 'stats' | 'tips'
+import { useViewNavigation } from './useViewNavigation'
+import { StorageNotice } from './StorageNotice'
 
 export function Shell(): React.JSX.Element {
   useEffect(() => getCloudSyncAdapter().startBackground(), [])
   const engine = useTimerEngine()
   const { t, lang } = useI18n()
-  const [view, setView] = useState<View>('timer')
-  const [restoreScroll, setRestoreScroll] = useState(0)
-  const [viewDirection, setViewDirection] = useState<'forward' | 'backward'>('forward')
-  const [loadedViews, setLoadedViews] = useState<LoadedViews>({})
-  const [navigationError, setNavigationError] = useState<unknown>(null)
-  const [pendingView, setPendingView] = useState<View | null>(null)
-  const navigationRequest = useRef(0)
-  const GuidesView = loadedViews.tips
-  const StatsView = loadedViews.stats
-  const scrollPositions = useRef<Record<View, number>>({ timer: 0, stats: 0, tips: 0 })
+  const { view, selected, changeView, direction, restoreScroll, loaded } = useViewNavigation()
+  const { tips: GuidesView, stats: StatsView } = loaded
   const [theme, setTheme] = useState<Theme>(() => loadTheme() ?? systemTheme())
   const [syncToastMessage, setSyncToastMessage] = useState<string | null>(null)
   const [interfacePrefs, setInterfacePrefs] = useState(loadInterface)
   const [focusOpen, setFocusOpen] = useState(false)
   const audioControls = useAudioControls()
   const dialogs = useDialogStack()
-  const [onboardingDone, setOnboardingDone] = useState(loadOnboardingDone)
+  const [tourOpen, setTourOpen] = useState(false)
+  const openTour = useCallback(() => setTourOpen(true), [])
   const { error: desktopError, nativeError, dismiss: dismissNativeError } = useDesktopBridge(engine, theme, lang, t, dialogs.desktopPreferences)
 
   useEffect(() => {
@@ -112,33 +99,6 @@ export function Shell(): React.JSX.Element {
     saveTheme(next)
   }, [])
 
-  const changeView = useCallback((next: View) => {
-    const request = ++navigationRequest.current
-    setPendingView(null)
-    if (next === view) return
-    const commit = () => {
-      if (request !== navigationRequest.current) return
-      scrollPositions.current[view] = window.scrollY
-      setRestoreScroll(scrollPositions.current[next])
-      const order: View[] = ['timer', 'stats', 'tips']
-      setViewDirection(order.indexOf(next) > order.indexOf(view) ? 'forward' : 'backward')
-      setPendingView(null)
-      setView(next)
-    }
-    if (next === 'timer' || loadedViews[next]) { commit(); return }
-    setPendingView(next)
-    // Keep the current screen usable while its destination loads.
-    void viewLoaders[next]().then(module => {
-      if (request !== navigationRequest.current) return
-      setLoadedViews(current => ({ ...current, [next]: module.default }))
-      commit()
-    }).catch(error => {
-      // The root recovery boundary handles retired or unavailable chunks.
-      if (request === navigationRequest.current) setNavigationError(error)
-    })
-  }, [view, loadedViews])
-  useEffect(() => () => { ++navigationRequest.current }, [])
-
   const startFromStats = useCallback(() => {
     changeView('timer')
     startSession()
@@ -164,14 +124,15 @@ export function Shell(): React.JSX.Element {
     saveInterface(next)
     setInterfacePrefs(next)
   }, [])
-  const { refreshStats, updateSettings, updateGoals } = engine
+  const { refreshStats, refreshPreferences, updateSettings, updateGoals } = engine
   const reloadAudio = audioControls.reload
   const afterImport = useCallback(() => {
     setTheme(loadTheme() ?? systemTheme())
     setInterfacePrefs(loadInterface())
+    refreshPreferences()
     void reloadAudio()
     refreshStats()
-  }, [refreshStats, reloadAudio])
+  }, [refreshStats, refreshPreferences, reloadAudio])
   const saveTimerSettings = useCallback((settings?: Settings, goals?: GoalSettings) => {
     if (goals) updateGoals(goals)
     if (settings) return updateSettings(settings)
@@ -185,29 +146,9 @@ export function Shell(): React.JSX.Element {
     refreshStats()
   }, [refreshStats])
 
-  const todayKey = new Date().toDateString()
-  const todayMinutes = engine.stats.history[todayKey] ?? 0
-
-  const dial = (
-    <Dial
-      mode={engine.mode}
-      remainingMs={engine.remainingMs}
-      totalMs={engine.totalMs}
-      running={engine.running}
-      round={engine.round}
-      rounds={engine.settings.rounds}
-      onToggle={engine.toggle}
-      goalEnabled={engine.goals.enabled}
-      todayMinutes={todayMinutes}
-      dailyTargetMinutes={engine.goals.dailyTargetMinutes}
-      goalCelebration={engine.goalCelebration}
-    />
-  )
-
-  if (navigationError) throw navigationError
-
   return (
-    <div style={accentStyle(engine.mode === 'focus' ? 'focus' : 'break')} className="app-shell">
+    <div style={accentStyle(engine.mode === 'focus' ? 'focus' : 'break')} className="app-shell" data-landscape={view === 'timer' && interfacePrefs.landscape !== false}>
+      <StorageNotice />
       {desktopError && <div role="alert" className="safe-notice fixed left-4 z-50 max-w-sm rounded-2xl border border-line bg-card p-4 text-body-sm text-ink">
         <p>{t('desktop.error')}</p><p className="break-words text-caption">{desktopError}</p>
         <button className="min-h-11 rounded-full px-4 hover:bg-sunken" onClick={nativeError ? dismissNativeError : () => { void flushPersistence().catch(() => {}) }}>{t(nativeError ? 'desktop.dismiss' : 'desktop.retry')}</button>
@@ -230,10 +171,10 @@ export function Shell(): React.JSX.Element {
         </div>
       )}
 
-      <AppHeader view={pendingView ?? view} onView={changeView} onOpenSettings={dialogs.openApp} onOpenCloud={dialogs.openCloud} onOpenData={dialogs.openData} />
+      <AppHeader view={selected} onOpenTour={openTour} onView={changeView} onOpenSettings={dialogs.openApp} onOpenCloud={dialogs.openCloud} onOpenData={dialogs.openData} />
 
-      <MotionSurface as="main" value={view} direction={viewDirection} kind="tab" target="[data-motion-view]:not([hidden])" scrollTop={restoreScroll} className={view === 'tips' ? 'guides-main' : undefined}>
-        <div data-motion-view hidden={view !== 'timer'}>
+      <MotionSurface as="main" value={view} direction={direction} kind="tab" target="[data-motion-view]:not([hidden])" scrollTop={restoreScroll} className={view === 'tips' ? 'guides-main' : undefined}>
+        <div data-motion-view className="timer-page" hidden={view !== 'timer'}>
           <TimerView
             engine={engine}
             ambient={audioControls.prefs.baseTexture}
@@ -241,6 +182,7 @@ export function Shell(): React.JSX.Element {
             onOpenSettings={dialogs.openTimer}
             onOpenSoundSettings={dialogs.openSound}
             onEnterFocus={() => setFocusOpen(true)}
+            onShowStats={() => changeView('stats')}
             showGreeting={interfacePrefs.showGreeting}
           />
         </div>
@@ -256,15 +198,13 @@ export function Shell(): React.JSX.Element {
 
       </MotionSurface>
 
-      <footer
-        className={`footer-safe-bottom pb-28 text-center text-caption text-ink-3 md:pb-10 ${
-          view === 'timer' ? 'hidden sm:block' : ''
-        }`}
-      >
-        <div>{t('footer', { year: String(new Date().getFullYear()) })}</div>
-      </footer>
+      {view !== 'timer' && (
+        <footer className="footer-safe-bottom pb-28 text-center text-caption text-ink-3 md:pb-10">
+          {t('footer', { year: String(new Date().getFullYear()) })}
+        </footer>
+      )}
 
-      <Onboarding open={!onboardingDone} onDone={() => setOnboardingDone(true)} />
+      <Onboarding open={tourOpen} onDone={() => setTourOpen(false)} />
 
       <AppDialogs stack={dialogs.stack} close={dialogs.close} openShortcuts={dialogs.openShortcuts} openCloud={dialogs.openCloud}
         theme={theme} onTheme={setThemeAndPersist} interfacePrefs={interfacePrefs} onInterfaceChange={changeInterface}
@@ -275,11 +215,11 @@ export function Shell(): React.JSX.Element {
 
       <InstallPrompt
         focusCompleted={engine.lastEvent?.kind === 'focus'}
-        onboardingOpen={!onboardingDone}
+        onboardingOpen={tourOpen}
       />
 
       <FocusOverlay open={focusOpen} onClose={() => setFocusOpen(false)}>
-        {dial}
+        <SessionDial engine={engine} />
         <div className="flex items-center gap-3">
           <PillButton variant="primary" className="min-w-[132px]" onClick={engine.toggle}>
             {engine.running ? t('timer.pause') : t('timer.start')}

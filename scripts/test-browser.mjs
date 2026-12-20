@@ -22,7 +22,8 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url)
-  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'Start', exact: true }).waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0, 'First launch must leave the timer available')
   const task = page.getByRole('textbox', { name: 'What are you working on?' })
   await task.fill('Linux browser verification')
   await task.blur()

@@ -60,7 +60,7 @@ try {
   await page.getByRole('button', { name: 'Sound settings', exact: true }).click()
   await page.getByRole('button', { name: 'Brown noise', exact: true }).click()
   await page.keyboard.press('Escape')
-  assert.equal(await page.getByRole('button', { name: 'Sound settings', exact: true }).locator('[aria-hidden="true"]').count() >= 2, true)
+  assert.equal(await page.getByRole('button', { name: 'Sound settings', exact: true }).getAttribute('data-active'), 'true', 'The sound control should show that a sound is enabled')
   await page.getByRole('button', { name: 'Guides', exact: true }).click()
   const learning = page.getByRole('main').getByRole('button', { name: /\bLearning\b/ })
   await learning.click()

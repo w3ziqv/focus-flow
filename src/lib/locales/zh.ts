@@ -96,6 +96,7 @@ export const zh = {
   "mode.focus": "专注",
   "mode.short": "短休息",
   "mode.long": "长休息",
+  "history.saveError": "无法保存历史记录。请检查可用存储空间，然后重试。",
   "timer.round": "第 {n} 轮，共 {total} 轮",
   "timer.start": "开始",
   "timer.pause": "暂停",

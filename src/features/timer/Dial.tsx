@@ -1,6 +1,7 @@
 import type { GoalSettings, Mode } from '../../types'
 import { useI18n } from '../../lib/i18n'
-import type { TranslationKey } from '../../lib/translations'
+import type { TimerEngine } from '../../lib/timer'
+import { Coffee, Leaf, Trees } from 'lucide-react'
 
 export interface DialProps {
   mode: Mode
@@ -22,39 +23,33 @@ export interface DialProps {
   goalCelebration?: boolean
 }
 
-const RADIUS: number = 150
-const CIRCUMFERENCE: number = 2 * Math.PI * RADIUS
-
-/** Outer perimeter goal ring radius positioned outside radial ticks (outer = 174px) within 360x360 viewBox */
-export const GOAL_RADIUS: number = 175
+const RADIUS = 162
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS
+export const GOAL_RADIUS = 175
 export const GOAL_CIRCUMFERENCE: number = 2 * Math.PI * GOAL_RADIUS
 
-interface DialTick {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  major: boolean
-}
+const marks = Array.from({ length: 60 }, (_, i) => (
+  <line key={i} x1={180} x2={180} y1={30} y2={i % 5 === 0 ? 41 : 35}
+    transform={`rotate(${i * 6} 180 180)`} stroke="currentColor"
+    strokeLinecap="round" strokeWidth={i % 5 === 0 ? 2 : 1.25} opacity={i % 5 === 0 ? .7 : .36} />
+))
 
-function ticks(): DialTick[] {
-  const out: DialTick[] = []
-  for (let i = 0; i < 60; i++) {
-    const angle = (i / 60) * 2 * Math.PI - Math.PI / 2
-    const inner = i % 5 === 0 ? 162 : 166
-    const outer = 174
-    out.push({
-      x1: 180 + Math.cos(angle) * inner,
-      y1: 180 + Math.sin(angle) * inner,
-      x2: 180 + Math.cos(angle) * outer,
-      y2: 180 + Math.sin(angle) * outer,
-      major: i % 5 === 0,
-    })
-  }
-  return out
+export function SessionDial({ engine }: { engine: TimerEngine }): React.JSX.Element {
+  return (
+    <Dial
+      mode={engine.mode}
+      remainingMs={engine.remainingMs}
+      totalMs={engine.totalMs}
+      running={engine.running}
+      round={engine.round}
+      rounds={engine.settings.rounds}
+      onToggle={engine.toggle}
+      goalSettings={engine.goals}
+      todayMinutes={engine.stats.history[new Date().toDateString()] ?? 0}
+      goalCelebration={engine.goalCelebration}
+    />
+  )
 }
-
-const TICKS: DialTick[] = ticks()
 
 export function Dial({
   mode,
@@ -92,57 +87,18 @@ export function Dial({
   const goalProgress = targetMinutes > 0 ? Math.max(0, Math.min(1, safeTodayMinutes / targetMinutes)) : 0
   const goalDashOffset = GOAL_CIRCUMFERENCE * (1 - goalProgress)
 
-  // Safe translation helper allowing graceful fallback
-  const translateSafe = (key: string, fallback: string, vars?: Record<string, string | number>): string => {
-    try {
-      const translated = t(key as TranslationKey, vars)
-      return translated && translated !== key ? translated : fallback
-    } catch {
-      return fallback
-    }
-  }
-
-  const goalAriaLabel = showGoalRing
-    ? translateSafe(
-        'goals.ringAria',
-        `Goal: ${Math.round(safeTodayMinutes)}/${targetMinutes}m (${Math.round(goalProgress * 100)}%)`,
-        {
-          current: Math.round(safeTodayMinutes),
-          target: targetMinutes,
-          percent: Math.round(goalProgress * 100),
-        },
-      )
+  const goalLabel = showGoalRing
+    ? t('goals.ringAria', { current: Math.round(safeTodayMinutes), target: targetMinutes, percent: Math.round(goalProgress * 100) })
     : ''
-
-  const celebrationAria = translateSafe(
-    'goals.reachedAria',
-    `Daily focus goal reached: ${Math.round(safeTodayMinutes || targetMinutes)} minutes completed.`,
-    {
-      minutes: Math.round(safeTodayMinutes || targetMinutes),
-    },
-  )
-
-  const announceText = goalCelebration
-    ? celebrationAria
-    : t('timer.aria', { time, mode: modeLabel }) + (goalAriaLabel ? ` ${goalAriaLabel}` : '')
+  const celebrationLabel = t('goals.reachedAria', { minutes: Math.round(safeTodayMinutes || targetMinutes) })
+  const currentRound = Math.min(round + 1, rounds)
+  const roundLabel = t('timer.round', { n: currentRound, total: rounds })
+  const ModeIcon = mode === 'focus' ? Leaf : mode === 'short' ? Coffee : Trees
 
   return (
-    <div className={'relative mx-auto aspect-square w-full max-w-[400px]' + (complete ? ' dial-complete' : '')}>
+    <div className={`dial-face${complete ? ' dial-complete' : ''}`}>
       <svg aria-hidden="true" viewBox="0 0 360 360" className="absolute inset-0 h-full w-full -rotate-90">
-        {TICKS.filter(tick => tick.major).map((tick, i) => (
-          <line
-            key={i}
-            x1={tick.x1}
-            y1={tick.y1}
-            x2={tick.x2}
-            y2={tick.y2}
-            stroke="var(--color-ink-3)"
-            strokeWidth={tick.major ? 1.5 : 1}
-            opacity={tick.major ? 0.55 : 0.28}
-          />
-        ))}
-
-        {/* Concentric Hairline Outer Perimeter Goal Ring (Tier 0 & Tier 2) */}
+        {marks}
         {showGoalRing && (
           <g data-testid="dial-goal-ring">
             {/* Subtle hairline background track */}
@@ -183,16 +139,17 @@ export function Dial({
           r={RADIUS}
           fill="none"
           stroke={accent}
-          strokeWidth="4"
+          strokeWidth="5"
           strokeLinecap="round"
           strokeDasharray={CIRCUMFERENCE}
           strokeDashoffset={dashOffset}
-          opacity={paused ? 0.4 : 1}
-          style={{ transition: 'stroke-dashoffset 1s linear, opacity 200ms var(--ease-standard)' }}
+          opacity={paused ? 0.55 : 1}
+          style={{ transition: 'stroke-dashoffset 250ms linear, opacity 200ms var(--ease-standard)' }}
         />
+        <circle cx={180 + RADIUS} cy={180} r={6} fill={accent} stroke="var(--color-card)" strokeWidth="2"
+          transform={`rotate(${progress * 360} 180 180)`} />
       </svg>
 
-      {/* Standard Center Digit Stack (Smooth 120ms fade when goalCelebration activates) */}
       <div
         aria-hidden="true"
         data-testid="dial-center-digits"
@@ -200,14 +157,14 @@ export function Dial({
           goalCelebration ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
         }`}
       >
-        <span className="text-overline text-ink-3">{modeLabel}</span>
-        <span className="tnum font-serif text-[clamp(3.25rem,11vw,5rem)] leading-none font-[340] tracking-[-0.02em] text-ink">
-          {time}
-        </span>
-        <span className="text-caption text-ink-2">{t('timer.round', { n: Math.min(round + 1, rounds), total: rounds })}</span>
+        <ModeIcon className="dial-symbol" strokeWidth={1.6} />
+        <span className={`tnum dial-time${minutes >= 100 ? ' dial-time-long' : ''}`}>{time}</span>
+        <span className="dial-round">{roundLabel}</span>
+        {rounds <= 12 && <span className="dial-rounds">
+          {Array.from({ length: rounds }, (_, i) => <i key={i} data-filled={i < currentRound} />)}
+        </span>}
       </div>
 
-      {/* Calm 3-Second Goal Completion Indicator (Smooth 120ms fade-in, serene checkmark, zero confetti/modals) */}
       <div
         aria-hidden="true"
         data-testid="dial-goal-celebration"
@@ -231,12 +188,12 @@ export function Dial({
           </svg>
         </div>
         <span className="text-overline text-ink font-medium">
-          {translateSafe('goals.completed', 'DAILY GOAL')}
+          {t('goals.completed')}
         </span>
         <span className="text-caption text-ink-2">
           {showGoalRing
             ? `${Math.round(safeTodayMinutes)} / ${targetMinutes} min`
-            : translateSafe('goals.celebrationSubtitle', 'Focus Momentum')}
+            : t('goals.celebrationSubtitle')}
         </span>
       </div>
 
@@ -244,15 +201,15 @@ export function Dial({
         type="button"
         onClick={onToggle}
         aria-label={
-          (goalCelebration ? `${celebrationAria}. ` : '') +
-          t('timer.aria', { time, mode: modeLabel }) +
+          (goalCelebration ? `${celebrationLabel}. ` : '') +
+          t('timer.aria', { time, mode: modeLabel }) + ' ' + roundLabel + ' ' + goalLabel +
           ' ' +
           t(running ? 'timer.pause' : 'timer.start')
         }
         className="absolute inset-0 cursor-pointer rounded-full opacity-0 focus-visible:opacity-100 focus-visible:outline-2"
       />
       <span aria-live="polite" className="sr-only">
-        {announceText}
+        {goalCelebration ? celebrationLabel : ''}
       </span>
     </div>
   )

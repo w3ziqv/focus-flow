@@ -34,11 +34,3 @@ html.theme-changing, .theme-changing body, .theme-changing .app-shell,
   :where(.motion-press, .app-nav-controls button, .settings-row, .settings-theme-option, .guide-feature, .guide-topic-card, .guide-article-row, .guide-back):active { scale: 1; }
 }
 .reduce-motion :where(.motion-press, .app-nav-controls button, .settings-row, .settings-theme-option, .guide-feature, .guide-topic-card, .guide-article-row, .guide-back):active { scale: 1; }
-
-.app-nav-links { position: relative; display: flex; gap: .25rem; }
-.nav-active-indicator { position: absolute; bottom: 4px; left: 0; height: 2px; background: var(--color-ink); pointer-events: none; transition: transform var(--duration-tab) var(--ease-spatial), width var(--duration-tab) var(--ease-spatial); }
-
-@media (max-width: 767.98px) {
-  .app-nav-links { flex: 1; min-width: 0; }
-  .app-nav-links > button { flex: 1; min-width: 0; padding-inline: .5rem; overflow-wrap: anywhere; }
-}
