@@ -1,3 +1,4 @@
+import { triggerBlobDownload } from './download'
 import type { Lang } from '../domain/language'
 import { LANGUAGE_META, localeFor } from '../domain/language'
 import { formatNumber, translate } from './translations'
@@ -151,8 +152,8 @@ export async function renderWeeklyCardCanvas(data: WeeklyCardData): Promise<HTML
     const h = Math.max(day.minutes > 0 ? 6 : 2, ratio * (chartH - 24))
     const y = chartY + chartH - h
 
-    // Fill color: terracotta for today or active, soft stone otherwise
-    ctx.fillStyle = day.isToday ? '#C96442' : day.minutes > 0 ? '#B0AEA5' : '#E8E6DC'
+    // Fill color: deep green for today or active, soft stone otherwise
+    ctx.fillStyle = day.isToday ? '#28534C' : day.minutes > 0 ? '#77988A' : '#E8E6DC'
 
     // Draw bar with rounded top
     const radius = 3
@@ -167,7 +168,7 @@ export async function renderWeeklyCardCanvas(data: WeeklyCardData): Promise<HTML
 
     // Day caption
     ctx.font = '500 12px "Instrument Sans Variable", system-ui, sans-serif'
-    ctx.fillStyle = day.isToday ? '#C96442' : '#716F66'
+    ctx.fillStyle = day.isToday ? '#28534C' : '#716F66'
     ctx.textAlign = 'center'
     ctx.fillText(fitCanvasText(ctx, day.label, barW), x + barW / 2, chartY + chartH + 20)
 
@@ -209,8 +210,8 @@ export async function renderWeeklyCardCanvas(data: WeeklyCardData): Promise<HTML
     ctx.fillText(noTasksText, taskX, taskY + 10)
   } else {
     for (const task of topTasks) {
-      // Bullet dot in terracotta
-      ctx.fillStyle = '#C96442'
+      // Bullet dot in deep green
+      ctx.fillStyle = '#28534C'
       ctx.beginPath()
       ctx.arc(taskX + 4, taskY - 4, 3, 0, Math.PI * 2)
       ctx.fill()
@@ -240,7 +241,7 @@ export async function renderWeeklyCardCanvas(data: WeeklyCardData): Promise<HTML
 
   ctx.font = '500 12px "Instrument Sans Variable", system-ui, sans-serif'
   ctx.textAlign = 'right'
-  ctx.fillStyle = '#B0AEA5'
+  ctx.fillStyle = '#77988A'
   ctx.fillText('focusflow.ink', WIDTH - 70, 545)
   ctx.textAlign = 'left'
 
@@ -266,27 +267,20 @@ export async function generateWeeklyCardBlob(data: WeeklyCardData): Promise<Blob
 /**
  * Triggers a direct client-side download of the summary card PNG.
  */
-export async function downloadWeeklyCard(data: WeeklyCardData, filename = 'focus-flow-weekly.png'): Promise<void> {
-  const blob = await generateWeeklyCardBlob(data)
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  document.body.removeChild(anchor)
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+export async function downloadWeeklyCard(data: WeeklyCardData | Blob, filename = 'focus-flow-weekly.png'): Promise<void> {
+  const blob = data instanceof Blob ? data : await generateWeeklyCardBlob(data)
+  triggerBlobDownload(blob, filename)
 }
 
 /**
  * Copies the summary card PNG to clipboard using the Clipboard API.
  */
-export async function copyWeeklyCardToClipboard(data: WeeklyCardData): Promise<boolean> {
+export async function copyWeeklyCardToClipboard(data: WeeklyCardData | Blob): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard || !navigator.clipboard.write) {
     return false
   }
   try {
-    const blob = await generateWeeklyCardBlob(data)
+    const blob = data instanceof Blob ? data : await generateWeeklyCardBlob(data)
     await navigator.clipboard.write([
       new ClipboardItem({
         'image/png': blob,

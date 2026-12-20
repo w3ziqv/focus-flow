@@ -1,0 +1,46 @@
+.stats-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.75rem;
+  padding: clamp(1.5rem, 5vw, 4.5rem);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-card);
+  text-align: center;
+}
+
+.stats-empty-art {
+  width: min(100%, 20rem);
+  aspect-ratio: 1.45;
+  border-radius: 50% 50% 0.75rem 0.75rem / 75% 75% 0.75rem 0.75rem;
+  background: url('/images/timer/lake.webp') left bottom / 155% auto no-repeat;
+}
+
+.dark .stats-empty-art {
+  background-image: url('/images/timer/moon.webp');
+}
+
+.eink .stats-empty-art {
+  filter: grayscale(1);
+}
+
+@media (min-width: 48rem) {
+  .stats-empty {
+    flex-direction: row;
+    justify-content: center;
+    gap: clamp(2.5rem, 6vw, 6rem);
+    text-align: left;
+  }
+  .stats-empty-art {
+    width: 40%;
+    max-width: 22rem;
+    aspect-ratio: 1;
+    border-radius: 50% 50% var(--radius-control) var(--radius-control);
+    background-size: 198% auto;
+  }
+}
+
+.dialog-panel.stats-card-dialog {
+  max-width: 40rem;
+}

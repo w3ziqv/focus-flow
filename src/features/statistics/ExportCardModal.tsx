@@ -1,137 +1,105 @@
-import { useRef, useState } from 'react'
-import { DialogMotion } from '../../ui/motion/DialogMotion'
-import { useDialogFocus } from '../../ui/useDialogFocus'
-import { Download, Copy, Check, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Download, Copy } from 'lucide-react'
 import { useI18n } from '../../lib/i18n'
-import { localeFor } from '../../domain/language'
+import { Modal } from '../../ui/Modal'
 import { PillButton } from '../../ui/PillButton'
-import { downloadWeeklyCard, copyWeeklyCardToClipboard, type WeeklyCardData } from '../../lib/cardExport'
+import { Switch } from '../../ui/Switch'
+import type { SessionLogEntry, Stats } from '../../types'
+import { downloadWeeklyCard, copyWeeklyCardToClipboard, generateWeeklyCardBlob, type WeeklyCardData } from '../../lib/cardExport'
+import { statisticsCopy } from './copy'
+import { weeklySummary } from './history'
 
 interface ExportCardModalProps {
-  open: boolean
+  stats: Stats
+  sessions: SessionLogEntry[]
   onClose: () => void
-  cardData: WeeklyCardData
 }
 
-export function ExportCardModal({ open, onClose, cardData }: ExportCardModalProps): React.JSX.Element | null {
-  const { t } = useI18n()
-  const [downloading, setDownloading] = useState(false)
-  const [copying, setCopying] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const [downloaded, setDownloaded] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(open, panelRef, onClose)
+interface Preview {
+  data: WeeklyCardData
+  image: { url: string; blob: Blob } | null
+}
 
-  if (!open) return null
-
-  const handleDownload = async () => {
-    try {
-      setFailed(false)
-      setDownloading(true)
-      await downloadWeeklyCard(cardData)
-      setDownloaded(true)
-      setTimeout(() => setDownloaded(false), 3000)
-    } catch {
-      setFailed(true)
-    } finally {
-      setDownloading(false)
+function usePreview(data: WeeklyCardData): Preview | null {
+  const [preview, setPreview] = useState<Preview | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    let url: string | undefined
+    void generateWeeklyCardBlob(data).then(blob => {
+      if (cancelled) return
+      url = URL.createObjectURL(blob)
+      setPreview({ data, image: { url, blob } })
+    }).catch(() => {
+      if (!cancelled) setPreview({ data, image: null })
+    })
+    return () => {
+      cancelled = true
+      if (url) URL.revokeObjectURL(url)
     }
-  }
+  }, [data])
+  // A change in privacy settings invalidates the old preview immediately.
+  return preview?.data === data ? preview : null
+}
 
-  const handleCopy = async () => {
+export function ExportCardModal({ stats, sessions, onClose }: ExportCardModalProps): React.JSX.Element {
+  const { t, lang } = useI18n()
+  const [includeNames, setIncludeNames] = useState(false)
+  const [status, setStatus] = useState<'copied' | 'downloaded' | 'failed' | 'busy' | null>(null)
+  const data = useMemo(() => weeklySummary(stats, sessions, lang, includeNames), [stats, sessions, lang, includeNames])
+  const preview = usePreview(data)
+  const image = preview?.image
+  const summary = t('card.summary', { minutes: data.totalMinutes, days: data.activeDaysCount })
+  const busy = status === 'busy'
+
+  async function save(copy: boolean) {
+    if (!image) return
+    setStatus('busy')
     try {
-      setFailed(false)
-      setCopying(true)
-      const ok = await copyWeeklyCardToClipboard(cardData)
-      if (!ok) setFailed(true)
-      if (ok) {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 3000)
+      if (copy) {
+        setStatus(await copyWeeklyCardToClipboard(image.blob) ? 'copied' : 'failed')
+      } else {
+        await downloadWeeklyCard(image.blob)
+        setStatus('downloaded')
       }
     } catch {
-      setFailed(true)
-    } finally {
-      setCopying(false)
+      setStatus('failed')
     }
   }
 
   return (
-    <DialogMotion
-      className="dialog-viewport fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-sm"
-    >
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="card-modal-title" tabIndex={-1} className="dialog-panel w-full max-w-lg">
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute right-4 top-4 flex size-11 items-center justify-center rounded-lg text-ink-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-[var(--ac)]"
-          aria-label={t('settings.cancel')}
-        >
-          <X className="size-5" />
-        </button>
-
-        <div className="pr-10">
-          <p className="text-overline text-ink-3">{t('app.name')}</p>
-          <h2 id="card-modal-title" className="mt-1 font-serif text-[22px] font-medium text-ink">
-            {t('stats.exportCardTitle')}
-          </h2>
-          <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
-            {t('stats.exportCardSubtitle')}
-          </p>
-        </div>
-
-        {/* Card preview summary */}
-        <div className="mt-6 rounded-xl border border-line bg-surface-sunken p-4 space-y-2">
-          <div className="flex items-baseline justify-between">
-            <span className="text-caption font-medium text-ink-3">{cardData.dateRangeLabel}</span>
-            <span className="font-serif text-[20px] font-medium text-ink">
-              {new Intl.NumberFormat(localeFor(cardData.lang), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(cardData.totalMinutes / 60)} {t('unit.hourShort')}
-            </span>
-          </div>
-          <p className="text-[13px] text-ink-2">
-            {t('card.summary', { minutes: cardData.totalMinutes, days: cardData.activeDaysCount })}
-          </p>
-        </div>
-
-        {failed && <p role="alert" className="mt-4 text-[13px] text-ink">{t('stats.cardError')}</p>}
-        {/* Action status notification */}
-        {(copied || downloaded) && (
-          <div role="status" className="mt-4 flex items-center gap-2 text-[13px] font-medium text-[var(--ac-strong)]">
-            <Check className="size-4" />
-            <span>{copied ? t('stats.cardCopied') : t('stats.cardDownloaded')}</span>
-          </div>
+    <Modal open onClose={onClose} title={t('stats.exportCardTitle')} className="stats-card-dialog">
+      <div className="aspect-[1200/630] overflow-hidden rounded-control border border-line bg-sunken">
+        {image ? (
+          <img src={image.url} alt={data.topTasks.map(task => task.name).join(', ')} />
+        ) : !preview && (
+          <p role="status" className="grid h-full place-items-center text-caption text-ink-2">{t('stats.exportCardGenerating')}</p>
         )}
-
-        <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full px-4 py-2 text-[14px] font-medium text-ink-2 hover:bg-sunken"
-          >
-            {t('settings.cancel')}
-          </button>
-
-          <PillButton
-            variant="secondary"
-            onClick={handleCopy}
-            disabled={copying}
-            className="flex items-center gap-2"
-          >
-            <Copy className="size-4" />
-            <span>{copying ? t('stats.exportCardGenerating') : t('stats.exportCardClipboard')}</span>
-          </PillButton>
-
-          <PillButton
-            variant="primary"
-            onClick={handleDownload}
-            disabled={downloading}
-            className="flex items-center gap-2"
-          >
-            <Download className="size-4" />
-            <span>{downloading ? t('stats.exportCardGenerating') : t('stats.exportCardDownload')}</span>
-          </PillButton>
-        </div>
       </div>
-    </DialogMotion>
+      <p className="mt-4 text-caption text-ink-2">{data.dateRangeLabel} · {summary}</p>
+      {data.topTasks.length > 0 && (
+        <Switch
+          checked={includeNames}
+          disabled={busy}
+          label={statisticsCopy[lang].includeNames}
+          onChange={next => { setIncludeNames(next); setStatus(null) }}
+        />
+      )}
+      {(status === 'failed' || preview?.image === null) && <p role="alert" className="text-body-sm text-ink">{t('stats.cardError')}</p>}
+      {(status === 'copied' || status === 'downloaded') && (
+        <p role="status" className="text-body-sm text-[var(--ac-strong)]">
+          {t(status === 'copied' ? 'stats.cardCopied' : 'stats.cardDownloaded')}
+        </p>
+      )}
+      <div className="mt-5 flex flex-wrap justify-end gap-3">
+        <PillButton variant="secondary" onClick={() => void save(true)} disabled={!image || busy}>
+          <Copy size={16} aria-hidden="true" />
+          {t('stats.exportCardClipboard')}
+        </PillButton>
+        <PillButton variant="primary" onClick={() => void save(false)} disabled={!image || busy}>
+          <Download size={16} aria-hidden="true" />
+          {t('stats.exportCardDownload')}
+        </PillButton>
+      </div>
+    </Modal>
   )
 }
