@@ -1,18 +1,21 @@
-import type { TopicId } from '../types'
-import { articleCount, formatNumber } from '../lib/translations'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
-import { articlesForTopic, readMinutes, totalReadMinutesForTopic } from '../lib/articles'
-import { topicById, topicCover } from '../lib/topics'
-import { useI18n } from '../lib/i18n'
+import { ArrowLeft } from 'lucide-react'
+import { GuideArticleRow } from '../features/guides/GuideArticleRow'
+import type { GuideBookmarks } from '../features/guides/useGuideBookmarks'
 import { accentStyle } from '../lib/accent'
+import { articlesForTopic, totalReadMinutesForTopic, type Article } from '../lib/articles'
+import { useI18n } from '../lib/i18n'
+import { topicById, topicCover } from '../lib/topics'
+import { articleCount } from '../lib/translations'
+import type { TopicId } from '../types'
 
 interface TopicViewProps {
   topicId: TopicId
+  bookmarks: GuideBookmarks
   onBack: () => void
-  onOpenArticle: (articleId: string) => void
+  onOpenArticle: (article: Article) => void
 }
 
-export function TopicView({ topicId, onBack, onOpenArticle }: TopicViewProps): React.JSX.Element {
+export function TopicView({ topicId, bookmarks, onBack, onOpenArticle }: TopicViewProps): React.JSX.Element {
   const { t, lang } = useI18n()
   const topic = topicById(topicId)
   const articles = articlesForTopic(topic.id)
@@ -35,19 +38,11 @@ export function TopicView({ topicId, onBack, onOpenArticle }: TopicViewProps): R
       </header>
 
       <div className="guide-section-heading"><h2>{t('guides.inCategory')}</h2></div>
-      <div className="guide-article-list">
+      <ol className="guide-article-list">
         {articles.map((article, index) => (
-          <button key={article.id} type="button" onClick={() => onOpenArticle(article.id)} className="guide-article-row group">
-            <span className="guide-article-number" aria-hidden="true">{formatNumber(lang, index + 1)}</span>
-            <span className="guide-article-row-copy">
-              <span className="guide-article-row-title">{article.content[lang].title}</span>
-              <span className="guide-article-excerpt">{article.content[lang].intro}</span>
-              <span className="guide-reading-time">{t('topic.read', { n: readMinutes(article, lang) })}</span>
-            </span>
-            <ArrowRight size={18} className="guide-row-arrow" aria-hidden="true" />
-          </button>
+          <GuideArticleRow key={article.id} article={article} number={index + 1} bookmarks={bookmarks} onOpen={onOpenArticle} />
         ))}
-      </div>
+      </ol>
     </div>
   )
 }
