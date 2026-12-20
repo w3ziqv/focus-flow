@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Check, CheckCircle2, ListPlus, PencilLine, X } from 'lucide-react'
 import { useI18n } from '../../lib/i18n'
 import { loadPresets, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_LENGTH, MAX_TASK_LENGTH } from '../../lib/storage'
@@ -26,11 +26,28 @@ export const TaskField: React.NamedExoticComponent<TaskFieldProps> = memo(functi
   const [internalChecklist, setInternalChecklist] = useState<ChecklistItem[]>([])
   const [draft, setDraft] = useState<string | null>(null)
   const [suggestions, setSuggestions] = useState<TaskPreset[]>([])
+  const editor = useRef<HTMLDivElement>(null)
   const taskInput = useRef<HTMLInputElement>(null)
   const checklist = externalChecklist ?? internalChecklist
   const update = onChecklistChange ?? setInternalChecklist
   const editable = phase === 'draft' || !value.trim()
   const showPresets = suggestions.length > 0 && !value.trim() && draft === null
+
+  // Closing on blur moves the centered controls between pointerdown and click.
+  // Wait for activation, or for keyboard focus to leave the editor via Tab.
+  useEffect(() => {
+    if (!showPresets) return
+    const dismissOutside = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Tab') return
+      if (event.target instanceof Node && !editor.current?.contains(event.target)) setSuggestions([])
+    }
+    document.addEventListener('click', dismissOutside, true)
+    document.addEventListener('keyup', dismissOutside, true)
+    return () => {
+      document.removeEventListener('click', dismissOutside, true)
+      document.removeEventListener('keyup', dismissOutside, true)
+    }
+  }, [showPresets])
 
   function remove(id: string) {
     if (onRemoveChecklistItem) onRemoveChecklistItem(id)
@@ -55,9 +72,7 @@ export const TaskField: React.NamedExoticComponent<TaskFieldProps> = memo(functi
     <div className="task-field">
       {editable ? (
         <div
-          onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setSuggestions([])
-          }}
+          ref={editor}
           onKeyDown={event => {
             if (event.key === 'Escape') setSuggestions([])
           }}
@@ -75,11 +90,14 @@ export const TaskField: React.NamedExoticComponent<TaskFieldProps> = memo(functi
               onChange={event => onChange(event.target.value)}
               onFocus={() => setSuggestions(presets?.length ? presets : loadPresets())}
               onKeyDown={event => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  setSuggestions([])
+                  event.currentTarget.blur()
+                }
               }}
             />
             {checklist.length < MAX_CHECKLIST_ITEMS && draft === null && (
-              <button type="button" className="task-add" title={t('microstep.add')} aria-label={t('microstep.add')} onClick={() => setDraft('')}>
+              <button type="button" className="task-add" title={t('microstep.add')} aria-label={t('microstep.add')} onClick={() => { setSuggestions([]); setDraft('') }}>
                 <ListPlus size={20} aria-hidden="true" />
               </button>
             )}

@@ -5,7 +5,7 @@ import { useTimerFeedback } from '../features/timer/useTimerFeedback'
 import { getCloudSyncAdapter } from '../lib/sync/adapter'
 import { useDesktopBridge } from '../lib/desktop/bridge'
 import { flushPersistence } from '../lib/desktop/runtime'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GoalSettings, InterfacePrefs, Settings, Theme } from '../types'
 import { useI18n } from '../lib/i18n'
 import { useTimerEngine } from '../lib/timer'
@@ -22,16 +22,15 @@ import {
 } from '../lib/storage'
 import { captureInstallPrompt } from '../lib/installPrompt'
 import { AppHeader } from './AppHeader'
-import { A11yLiveAnnouncer } from '../app/A11yLiveAnnouncer'
+import { A11yLiveAnnouncer } from './A11yLiveAnnouncer'
 import { FocusOverlay } from '../features/timer/FocusOverlay'
-import { InstallPrompt } from '../app/InstallPrompt'
-import { Onboarding } from '../app/Onboarding'
+import { InstallPrompt } from './InstallPrompt'
+import { Onboarding } from './Onboarding'
 import { PillButton } from '../ui/PillButton'
 import { SessionDial } from '../features/timer/Dial'
 import { TimerView } from '../views/TimerView'
 import { MotionSurface } from '../ui/motion/MotionSurface'
 import { applyTheme } from '../lib/theme'
-
 import { useViewNavigation } from './useViewNavigation'
 import { StorageNotice } from './StorageNotice'
 
@@ -106,18 +105,18 @@ export function Shell(): React.JSX.Element {
 
   useTimerFeedback(engine, interfacePrefs)
 
-  useShortcuts(
-    {
-      toggle: engine.toggle,
-      reset: engine.reset,
-      focusMode: () => setFocusOpen(true),
-      openShortcuts: dialogs.openShortcuts,
-      escape: () => {
-        // Dialogs and the guide screen own their Escape behavior.
-      },
-    },
-    interfacePrefs.shortcuts,
-  )
+  const enterFocus = useCallback(() => setFocusOpen(true), [])
+  const { toggle, reset } = engine
+  const { openShortcuts } = dialogs
+  // The keyboard listener only needs to change when its commands or keymap do.
+  const shortcuts = useMemo(() => ({
+    toggle,
+    reset,
+    focusMode: enterFocus,
+    openShortcuts,
+    escape: () => { /* The active dialog or guide handles Escape. */ },
+  }), [toggle, reset, enterFocus, openShortcuts])
+  useShortcuts(shortcuts, interfacePrefs.shortcuts)
 
   const changeInterface = useCallback((patch: Partial<InterfacePrefs>) => {
     const next = { ...loadInterface(), ...patch }
@@ -181,7 +180,7 @@ export function Shell(): React.JSX.Element {
             binaural={audioControls.prefs.binauralMode}
             onOpenSettings={dialogs.openTimer}
             onOpenSoundSettings={dialogs.openSound}
-            onEnterFocus={() => setFocusOpen(true)}
+            onEnterFocus={enterFocus}
             onShowStats={() => changeView('stats')}
             showGreeting={interfacePrefs.showGreeting}
           />
@@ -204,7 +203,7 @@ export function Shell(): React.JSX.Element {
         </footer>
       )}
 
-      <Onboarding open={tourOpen} onDone={() => setTourOpen(false)} />
+      {tourOpen && <Onboarding open onDone={() => setTourOpen(false)} />}
 
       <AppDialogs stack={dialogs.stack} close={dialogs.close} openShortcuts={dialogs.openShortcuts} openCloud={dialogs.openCloud}
         theme={theme} onTheme={setThemeAndPersist} interfacePrefs={interfacePrefs} onInterfaceChange={changeInterface}
@@ -218,17 +217,19 @@ export function Shell(): React.JSX.Element {
         onboardingOpen={tourOpen}
       />
 
-      <FocusOverlay open={focusOpen} onClose={() => setFocusOpen(false)}>
-        <SessionDial engine={engine} />
-        <div className="flex items-center gap-3">
-          <PillButton variant="primary" className="min-w-[132px]" onClick={engine.toggle}>
-            {engine.running ? t('timer.pause') : t('timer.start')}
-          </PillButton>
-          <PillButton variant="secondary" onClick={engine.reset}>
-            {t('timer.reset')}
-          </PillButton>
-        </div>
-      </FocusOverlay>
+      {focusOpen && (
+        <FocusOverlay open onClose={() => setFocusOpen(false)}>
+          <SessionDial engine={engine} />
+          <div className="flex items-center gap-3">
+            <PillButton variant="primary" className="min-w-[132px]" onClick={engine.toggle}>
+              {engine.running ? t('timer.pause') : t('timer.start')}
+            </PillButton>
+            <PillButton variant="secondary" onClick={engine.reset}>
+              {t('timer.reset')}
+            </PillButton>
+          </div>
+        </FocusOverlay>
+      )}
     </div>
   )
 }
