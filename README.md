@@ -12,17 +12,17 @@ Set a timer, give the session a task, and take a break when it ends. Focus Flow 
 
 ## Features
 
-- **Focus sessions.** Set your focus time, short and long breaks, and daily goal. Save task presets and add a short checklist for the current session.
-- **Sound and appearance.** Play rain, ocean recordings or generated noise. Choose a theme, turn on spoken cues or use reduced motion.
-- **History and statistics.** Search past sessions, track your daily focus time and export your data. Use JSON for a full backup, or export to CSV, Markdown, iCalendar or PNG.
-- **Study guides.** Read 48 practical guides with research references and notes on their limits. The app and guides are available in English, Polish, Spanish and Simplified Chinese.
+- **Focus sessions.** Set your focus time, short and long breaks, and daily goal. Select a preset or enter your task, then add up to three steps.
+- **Sound and appearance.** Play rain, ocean recordings or generated noise. Use a daytime or moonlit landscape, turn it off in appearance settings, or switch to focus mode for just the clock and controls.
+- **History and statistics.** Pick a day on the activity chart to find sessions. Preview a weekly card before sharing it. Task names stay hidden unless you include them. Use JSON for a full backup, or export to CSV, Markdown, iCalendar or PNG.
+- **Study guides.** Search 48 guides, check reading times and bookmark articles. Bookmarks stay on this device and are excluded from backups. The app and guides are available in English, Polish, Spanish and Simplified Chinese.
 - **Desktop controls.** Use the system tray and floating timer, or add your own local audio recordings.
 
 ## Screenshots
 
 | Desktop | Mobile |
 | --- | --- |
-| ![Focus Flow timer on desktop](.github/assets/desktop.png) | ![Focus Flow timer on mobile](.github/assets/mobile.png) |
+| ![Focus Flow timer on desktop](.github/assets/desktop.webp) | ![Focus Flow timer on mobile](.github/assets/mobile.webp) |
 
 ## Installation
 
