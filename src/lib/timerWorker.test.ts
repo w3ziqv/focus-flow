@@ -85,6 +85,8 @@ describe('createTimerTicker', () => {
     class MockWorker {
       static instances: MockWorker[] = []
       onmessage: ((event: MessageEvent<WorkerOutMessage>) => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      onmessageerror: ((event: Event) => void) | null = null
       messagesPosted: WorkerInMessage[] = []
       terminated = false
 
@@ -156,6 +158,57 @@ describe('createTimerTicker', () => {
       ticker.stop()
       vi.advanceTimersByTime(250)
       expect(onTick).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['onerror', 'onmessageerror'] as const)('keeps ticking at the configured interval after an asynchronous %s', handler => {
+      const onTick = vi.fn()
+      const ticker = createTimerTicker(onTick)
+      ticker.start(400)
+      const worker = MockWorker.instances[0]
+      const fail = worker[handler]!
+
+      fail(new Event('error'))
+      fail(new Event('error'))
+      expect(worker.terminated).toBe(true)
+      worker.emitTick()
+      vi.advanceTimersByTime(399)
+      expect(onTick).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(401)
+      expect(onTick).toHaveBeenCalledTimes(2)
+
+      ticker.stop()
+      vi.advanceTimersByTime(400)
+      expect(onTick).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores queued errors and messages from a worker replaced during restart', () => {
+      const onTick = vi.fn()
+      const ticker = createTimerTicker(onTick)
+      ticker.start()
+      const worker = MockWorker.instances[0]
+      const staleTick = worker.onmessage!
+      const staleError = worker.onerror!
+      ticker.stop()
+      ticker.start()
+
+      staleTick(new MessageEvent('message', { data: { type: 'tick' } }))
+      staleError(new Event('error'))
+      vi.advanceTimersByTime(500)
+      expect(onTick).not.toHaveBeenCalled()
+      const current = MockWorker.instances[1]
+      expect(current.terminated).toBe(false)
+      current.emitTick()
+      expect(onTick).toHaveBeenCalledTimes(1)
+      ticker.stop()
+    })
+
+    it('terminates the worker even if posting the stop message fails', () => {
+      const ticker = createTimerTicker(vi.fn())
+      ticker.start()
+      const worker = MockWorker.instances[0]
+      vi.spyOn(worker, 'postMessage').mockImplementation(() => { throw new Error('Worker closed') })
+      expect(() => ticker.stop()).not.toThrow()
+      expect(worker.terminated).toBe(true)
     })
 
     it('re-creates worker cleanly if start() is called after stop()', () => {

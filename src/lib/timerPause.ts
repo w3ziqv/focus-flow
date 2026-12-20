@@ -1,13 +1,10 @@
 import type { SessionSnapshotV2 } from '../types'
 import { loadSession, saveSession } from './storage'
+import { sessionId } from './timerSession'
 
 // Local to the origin and separate from the session or backup format. A stale
 // request for one run must never overwrite the request for a newer deadline.
 export const PENDING_PAUSE_PREFIX = 'focus-flow:pending-pause:'
-
-export function sessionId(snapshot: SessionSnapshotV2 | null): string | null {
-  return snapshot?.id ?? (snapshot?.running && snapshot.endTs !== null ? `wake_${snapshot.endTs.toString(36)}` : null)
-}
 
 function pauseKey(snapshot: SessionSnapshotV2 | null): string | null {
   return snapshot?.running && snapshot.endTs !== null
@@ -16,6 +13,7 @@ function pauseKey(snapshot: SessionSnapshotV2 | null): string | null {
 }
 
 export function recordPendingPause(id: string, deadline: number, at: number): string | null {
+  if (at >= deadline) return null
   const snapshot = loadSession()
   const key = pauseKey(snapshot)
   if (!key || snapshot?.endTs !== deadline || sessionId(snapshot) !== id) return null
@@ -42,14 +40,20 @@ export function settlePendingPause(
   if (!key || !current || current.endTs === null) return null
   let value: string | null
   try { value = localStorage.getItem(key) } catch { return null }
-  if (value === null || !Number.isFinite(Number(value))) return null
+  if (value === null) return null
+  const requestedAt = Number(value)
+  // Old clients could leave a pause at or after expiry. It must not swallow a completion.
+  if (!Number.isSafeInteger(requestedAt) || requestedAt <= 0 || requestedAt >= current.endTs) {
+    try { localStorage.removeItem(key) } catch { /* An invalid request is ignored on every read. */ }
+    return null
+  }
 
   const snapshot = {
     ...current,
     id: sessionId(current) ?? undefined,
     running: false,
     endTs: null,
-    remainingMs: Math.max(0, current.endTs - Number(value)),
+    remainingMs: current.endTs - requestedAt,
   }
   const persisted = saveSession(snapshot)
   if (persisted) {
