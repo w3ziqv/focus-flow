@@ -108,7 +108,7 @@ try {
   await page.locator('.guide-article-row').last().click()
   await page.locator('.guide-article h1').waitFor()
   await page.getByRole('button', { name: pl['stats.view'], exact: true }).click()
-  await page.getByRole('listitem').getByText('History before dependency migration', { exact: true }).waitFor()
+  await page.getByRole('region', { name: pl['log.title'], exact: true }).getByRole('listitem').getByText('History before dependency migration', { exact: true }).waitFor()
   const topics = await readConstant('src/lib/topics.ts', 'TOPICS')
   report.offlineAssets = await page.evaluate(async topics => {
     let covers = 0

@@ -124,7 +124,7 @@ try {
     assert.deepEqual(accessibility.violations.map(item => item.id), [], `History edit accessibility violations at ${width}px`)
   }
   await editTask.press('Enter')
-  await page.getByRole('list').getByText('TEST mobile history edit', {exact:true}).waitFor()
+  await page.getByRole('region', {name:'Session log', exact:true}).getByRole('listitem').getByText('TEST mobile history edit', {exact:true}).waitFor()
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('ff2_sessions')).length), 65)
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('ff2_sessions'))[0].task), 'TEST mobile history edit')
   await edits.first().click()

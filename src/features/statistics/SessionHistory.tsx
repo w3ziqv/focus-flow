@@ -47,7 +47,7 @@ export function SessionHistory({ ref, sessions, onRename, onDelete }: SessionHis
   }), [])
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" aria-label={t('log.title')}>
       <h2 ref={heading} tabIndex={-1} className="font-serif text-2xl font-medium text-ink">
         {t('log.title')}
       </h2>
