@@ -703,3 +703,43 @@ describe('ZEN_MILESTONES', () => {
 })
 
 
+
+describe('active days after a deletion', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 9, 26, 12))
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  const today = new Date(2026, 9, 26, 12)
+  const yesterday = new Date(2026, 9, 25, 12)
+  const saturday = new Date(2026, 9, 24, 12)
+
+  it.each([
+    { remove: today, streak: 2, lastDate: yesterday },
+    { remove: yesterday, streak: 1, lastDate: today },
+  ])('updates the last active day and streak when removing $remove', ({ remove, streak, lastDate }) => {
+    const stats = {
+      ...baseStats(),
+      streak: 3,
+      lastDate: today.toDateString(),
+      history: { [today.toDateString()]: 25, [yesterday.toDateString()]: 25, [saturday.toDateString()]: 25 },
+    }
+    const result = decrementStatsForSession(stats, { id: 'deleted', date: remove.toISOString(), minutes: 25, task: null })
+    expect(result.streak).toBe(streak)
+    expect(result.lastDate).toBe(lastDate.toDateString())
+  })
+
+  it('clears the last active day when no minutes remain', () => {
+    const stats = {
+      ...baseStats(),
+      streak: 1,
+      lastDate: today.toDateString(),
+      history: { [today.toDateString()]: 25 },
+    }
+    const result = decrementStatsForSession(stats, { id: 'removed', date: today.toISOString(), minutes: 25, task: null })
+    expect(result.streak).toBe(0)
+    expect(result.lastDate).toBeNull()
+  })
+})

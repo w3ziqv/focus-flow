@@ -8,7 +8,7 @@ import {
   serializeToICal,
   serializeToMarkdown,
 } from './export'
-import { exportData, exportDataString, importData, type BackupFileV2, type ImportResult } from './dataPort'
+import { exportData, exportDataString, importBackupFile, importData, type BackupFileV2, type ImportResult } from './dataPort'
 import { triggerDownload } from './download'
 import { loadLang, systemLang, loadSessions } from './storage'
 import {
@@ -125,6 +125,10 @@ export class Exporter {
    */
   public static importBackup(rawJson: string): Promise<ImportResult> {
     return importData(rawJson)
+  }
+
+  public static importFile(file: File): Promise<ImportResult> {
+    return importBackupFile(file)
   }
 
   public static getBackupSnapshot(): Promise<BackupFileV2> {

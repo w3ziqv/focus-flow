@@ -53,3 +53,29 @@ describe('Consolidated Exporter Subsystem (src/lib/exporter.ts)', () => {
     await expect(Exporter.serialize('unsupported')).rejects.toThrow(/unsupported export format/i)
   })
 })
+
+describe('backup file selection', () => {
+  it('reads a valid file and restores its settings', async () => {
+    const backup = await Exporter.getBackupSnapshot()
+    backup.data.settings.focus = 40
+    const file = new File([JSON.stringify(backup)], 'backup.json')
+    expect(await Exporter.importFile(file)).toEqual({ success: true, count: 0 })
+    expect((await Exporter.getBackupSnapshot()).data.settings.focus).toBe(40)
+  })
+
+  it('checks size before opening the file', async () => {
+    const file = new File([], 'large.json')
+    Object.defineProperty(file, 'size', { value: 250 * 1024 * 1024 + 1 })
+    expect(await Exporter.importFile(file)).toMatchObject({ success: false, reason: 'size' })
+  })
+
+  it('refuses to import into an account selected during the file read', async () => {
+    const backup = await Exporter.getBackupSnapshot()
+    backup.data.settings.focus = 40
+    const file = new File([JSON.stringify(backup)], 'backup.json')
+    const pending = Exporter.importFile(file)
+    localStorage.setItem('ff2_last_synced_uid', 'other')
+    expect(await pending).toMatchObject({ success: false, reason: 'owner' })
+    expect((await Exporter.getBackupSnapshot()).data.settings.focus).toBe(25)
+  })
+})

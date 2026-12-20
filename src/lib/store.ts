@@ -12,7 +12,8 @@ import type {
   WebhookSettings,
 } from '../types'
 import {
-  addSession,
+  commitHistory,
+  MAX_SESSIONS,
   loadGoals,
   loadInstallDismissed,
   loadInterface,
@@ -29,13 +30,14 @@ import {
   loadTheme,
   loadVolume,
   loadWebhookSettings,
+  sanitizeSessionEntry,
   saveGoals,
   saveInstallDismissed,
   saveInterface,
   saveLang,
-  saveMilestones,
   saveOnboardingDone,
   savePresets,
+  saveSessions,
   saveSettings,
   saveSoundPreferences,
   saveStats,
@@ -44,7 +46,8 @@ import {
   saveWebhookSettings,
   updateSessionTask as storageUpdateSessionTask,
 } from './storage'
-import { deleteSessionWithStats, evaluateMilestones, recordFocusSession } from './stats'
+import { deleteSessionWithStats, evaluateMilestones } from './stats'
+import { creditFocusSession } from '../domain/sessionStatistics'
 
 export interface RecordSessionResult {
   session: SessionLogEntryV2
@@ -63,13 +66,7 @@ export interface UserPreferences {
   goals: GoalSettings
 }
 
-/**
- * Unified Focus Flow State & Domain Store (Deep Repository Seam).
- *
- * Encapsulates multi-entity storage coordination, statistics,
- * goal threshold detection, and milestone evaluation behind a shared application boundary.
- * Writes are coordinated, not a multi-key localStorage transaction.
- */
+/** Coordinates local sessions, aggregate statistics and user preferences. */
 export class FocusStore {
   // --- Session coordination ---
 
@@ -91,53 +88,39 @@ export class FocusStore {
     task?: string | null
     checklist?: SessionLogEntryV2['checklist']
   }, currentStats: StatsV2 = loadStats(), now: Date = new Date()): RecordSessionResult {
-    const sessionId = entry.id || `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
-    const date = entry.date || new Date().toISOString()
-    const minutes = Math.max(1, Math.round(entry.minutes))
-    const task = entry.task?.trim() ? entry.task.trim() : null
-
-    const sessionRecord: SessionLogEntryV2 = {
-      id: sessionId,
-      date,
-      minutes,
-      task,
-      checklist: entry.checklist && entry.checklist.length > 0 ? [...entry.checklist] : undefined,
+    const requested: SessionLogEntryV2 = {
+      id: entry.id || crypto.randomUUID(),
+      date: entry.date || now.toISOString(),
+      minutes: Math.max(1, Math.round(entry.minutes)),
+      task: entry.task ?? null,
+      checklist: entry.checklist,
     }
+    const unchanged = (session: SessionLogEntryV2): RecordSessionResult => ({
+      session, stats: loadStats(), goalReached: false, milestones: loadMilestones(),
+    })
 
-    const existing = loadSessions().find(session => session.id === sessionId)
-    if (existing) return {session: existing, stats: loadStats(), goalReached: false, milestones: loadMilestones()}
-    if (loadTombstones().some(tombstone => tombstone.id === sessionId)) {
-      return {session: sessionRecord, stats: loadStats(), goalReached: false, milestones: loadMilestones()}
-    }
+    const session = sanitizeSessionEntry(requested)
+    if (!session) return unchanged(requested)
+    const previous = loadSessions()
+    const existing = previous.find(candidate => candidate.id === session.id)
+    if (existing) return unchanged(existing)
+    if (loadTombstones().some(tombstone => tombstone.id === session.id)) return unchanged(session)
 
-    addSession(sessionRecord)
-
-    const todayKey = now.toDateString()
-    const prevTodayMinutes = currentStats.history[todayKey] ?? 0
-
-    const updatedStats = recordFocusSession(currentStats, minutes, new Date(date), now)
-
-    // Check goal threshold crossing
+    const sessions = [session, ...previous].slice(0, MAX_SESSIONS)
+    const updated = creditFocusSession(currentStats, session.minutes, new Date(session.date), now)
+    const milestones = evaluateMilestones(loadMilestones(), updated, sessions)
+    const stats = { ...updated, milestones }
     const goals = loadGoals()
-    const newTodayMinutes = updatedStats.history[todayKey] ?? 0
-    const goalReached =
-      goals.enabled &&
-      goals.dailyTargetMinutes > 0 &&
-      prevTodayMinutes < goals.dailyTargetMinutes &&
-      newTodayMinutes >= goals.dailyTargetMinutes
+    const today = now.toDateString()
+    const goalReached = goals.enabled && goals.dailyTargetMinutes > 0 &&
+      (currentStats.history[today] ?? 0) < goals.dailyTargetMinutes &&
+      (stats.history[today] ?? 0) >= goals.dailyTargetMinutes
 
-    // Evaluate Zen milestones
-    const existingMilestones = loadMilestones()
-    const allSessions = loadSessions()
-    const updatedMilestones = evaluateMilestones(existingMilestones, updatedStats, allSessions)
-    saveMilestones(updatedMilestones)
-
-    return {
-      session: sessionRecord,
-      stats: { ...updatedStats, milestones: updatedMilestones },
-      goalReached,
-      milestones: updatedMilestones,
-    }
+    const saved = commitHistory(() => {
+      saveSessions(sessions)
+      saveStats(stats)
+    })
+    return saved ? { session, stats, goalReached, milestones } : unchanged(session)
   }
 
   /**

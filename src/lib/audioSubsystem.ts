@@ -9,10 +9,12 @@ import {
   putSound,
 } from './soundStore'
 import {
+  MAX_SOUND_SIZE,
   loadCustomSounds,
   loadSoundPreferences,
   saveCustomSounds,
   saveSoundPreferences,
+  withStorageTransaction,
 } from './storage'
 
 export interface AddSoundResult {
@@ -35,7 +37,8 @@ export class AudioSubsystem {
   private customSounds: CustomSound[]
   private soundUrls: Map<string, string> = new Map()
   private listeners: Set<() => void> = new Set()
-  private initialized: boolean = false
+  private initialized = false
+  private libraryRevision = 0
 
   public constructor(engine: AudioEngine = audio) {
     this.engine = engine
@@ -50,38 +53,36 @@ export class AudioSubsystem {
     return AudioSubsystem.instance
   }
 
-  /**
-   * Initializes custom sound blob resolution from IndexedDB and migrates legacy formats.
-   */
   public async init(): Promise<void> {
-    if (this.initialized) return
-    this.initialized = true
+    if (!this.initialized) await this.reload()
+  }
 
+  /** Refresh playback after a restore without reviving an earlier pending read. */
+  public async reload(): Promise<void> {
     if (typeof window === 'undefined') return
+    this.initialized = true
+    const revision = ++this.libraryRevision
+    try { await migrateLegacySounds() } catch { /* Inline recordings can still play. */ }
+    if (revision !== this.libraryRevision) return
+    this.preferences = loadSoundPreferences()
+    this.customSounds = loadCustomSounds()
+    this.releaseUrls()
 
-    try {
-      await migrateLegacySounds()
-      const metas = loadCustomSounds()
-      this.customSounds = metas
-
-      for (const sound of metas) {
-        if (sound.dataUrl) continue
-        try {
-          const blob = await getSoundBlob(sound.id)
-          if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-            const url = URL.createObjectURL(blob)
-            this.soundUrls.set(sound.id, url)
-          }
-        } catch {
-          // Unreadable blob
+    for (const sound of this.customSounds) {
+      if (sound.dataUrl) continue
+      try {
+        const blob = await getSoundBlob(sound.id)
+        if (revision !== this.libraryRevision) return
+        if (blob && this.customSounds.some(item => item.id === sound.id) && typeof URL.createObjectURL === 'function') {
+          this.soundUrls.set(sound.id, URL.createObjectURL(blob))
         }
+      } catch {
+        // A missing recording should not prevent playback of the others.
       }
-
-      this.syncPlayableToEngine()
-      this.notify()
-    } catch {
-      // Storage unavailable
     }
+    if (revision !== this.libraryRevision) return
+    this.syncPlayableToEngine()
+    this.notify()
   }
 
   public getPreferences(): SoundPreferences {
@@ -161,7 +162,7 @@ export class AudioSubsystem {
     if (!isAudioUpload(file)) {
       return { ok: false, errorKey: 'sound.notAudio' }
     }
-    if (file.size > 200 * 1024 * 1024) {
+    if (file.size > MAX_SOUND_SIZE) {
       return { ok: false, errorKey: 'sound.tooLarge' }
     }
 
@@ -181,11 +182,11 @@ export class AudioSubsystem {
     }
 
     const newRecord: CustomSound = { id, name }
-    const nextMetas = [...this.customSounds, newRecord]
+    const nextMetas = [...loadCustomSounds(), newRecord]
 
     const saved = saveCustomSounds(nextMetas)
     if (!saved) {
-      void deleteSound(id)
+      void deleteSound(id).catch(() => {})
       return { ok: false, errorKey: 'sound.storageFull' }
     }
 
@@ -204,28 +205,24 @@ export class AudioSubsystem {
    * Deletes a custom audio file and revokes its object URL.
    */
   public async removeCustomSound(id: string): Promise<void> {
-    const existingUrl = this.soundUrls.get(id)
-    if (existingUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(existingUrl)
-    }
+    const records = loadCustomSounds()
+    const remaining = records.filter(record => record.id !== id)
+    if (remaining.length === records.length) return
+    const selected = this.preferences.baseTexture === `custom:${id}`
+    const saved = withStorageTransaction(() => {
+      saveCustomSounds(remaining)
+      if (selected) saveSoundPreferences({ ...this.preferences, baseTexture: 'none' })
+    })
+    if (!saved) throw new Error('Could not update the recording library')
+
+    if (selected) this.preferences.baseTexture = 'none'
+    this.customSounds = remaining
+    const url = this.soundUrls.get(id)
+    if (url) URL.revokeObjectURL(url)
     this.soundUrls.delete(id)
-
-    const nextMetas = this.customSounds.filter((s) => s.id !== id)
-    this.customSounds = nextMetas
-    saveCustomSounds(nextMetas)
-
-    try {
-      await deleteSound(id)
-    } catch {
-      // Ignored
-    }
-
-    if (this.preferences.baseTexture === `custom:${id}`) {
-      this.setBaseTexture('none')
-    } else {
-      this.syncPlayableToEngine()
-      this.notify()
-    }
+    this.syncPlayableToEngine()
+    this.notify()
+    await deleteSound(id)
   }
 
   public subscribe(listener: () => void): () => void {
@@ -249,13 +246,19 @@ export class AudioSubsystem {
     this.engine.applyPreferences(this.preferences, this.getPlayableSounds())
   }
 
-  public dispose(): void {
+  private releaseUrls(): void {
     for (const url of this.soundUrls.values()) {
       if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(url)
       }
     }
     this.soundUrls.clear()
+  }
+
+  public dispose(): void {
+    this.libraryRevision++
+    this.initialized = false
+    this.releaseUrls()
     this.listeners.clear()
     this.engine.dispose()
   }

@@ -1,7 +1,8 @@
 import { localeFor } from '../domain/language'
 import type { Lang, MilestoneRecord, SessionLogEntry, SessionLogEntryV2, Stats, StatsV2 } from '../types'
-import { deleteSession, loadStats, saveStats, weekStartOf } from './storage'
+import { commitHistory, deleteSession, loadSessions, loadStats, saveStats, weekStartOf } from './storage'
 import { creditFocusSession } from '../domain/sessionStatistics'
+import { calendarDayNumber } from '../domain/calendar'
 
 export const ZEN_MILESTONES: readonly [
   'the_first_step',
@@ -30,10 +31,30 @@ export function recordFocusSession(stats: StatsV2, minutes: number, completedAt:
   return next
 }
 
-/**
- * Atomically decrements statistics for a deleted session.
- * Clamps all aggregate metrics to 0 to prevent metric drift or negative totals.
- */
+/** Include days older than the visible session log when rebuilding the streak. */
+function activeDays(history: StatsV2['history']): Pick<StatsV2, 'streak' | 'lastDate'> {
+  const days = new Set<number>()
+  let latest = -Infinity
+  let lastDate: string | null = null
+  for (const [key, minutes] of Object.entries(history)) {
+    if (minutes <= 0) continue
+    const date = new Date(key)
+    const day = calendarDayNumber(date)
+    if (!Number.isFinite(day)) continue
+    days.add(day)
+    if (day > latest) {
+      latest = day
+      lastDate = date.toDateString()
+    }
+  }
+  const today = calendarDayNumber(new Date())
+  const start = days.has(today) ? today : today - 1
+  let streak = 0
+  while (days.has(start - streak)) streak++
+  return { streak, lastDate }
+}
+
+/** Recalculate counters for a deleted session without mutating its source. */
 export function decrementStatsForSession(stats: StatsV2, session: SessionLogEntryV2): StatsV2 {
   const sessionMinutes =
     typeof session.minutes === 'number' && Number.isFinite(session.minutes) && session.minutes > 0
@@ -62,6 +83,7 @@ export function decrementStatsForSession(stats: StatsV2, session: SessionLogEntr
 
     const currentDayMinutes = stats.history[sessionDayKey] ?? sessionMinutes
     next.history[sessionDayKey] = Math.max(0, currentDayMinutes - sessionMinutes)
+    if (next.history[sessionDayKey] === 0) return { ...next, ...activeDays(next.history) }
   }
 
   return next
@@ -76,25 +98,16 @@ export function deleteSessionWithStats(sessionId: string): {
   stats: StatsV2
   deleted: SessionLogEntryV2 | null
 } {
-  const { sessions, deleted } = deleteSession(sessionId)
-  const currentStats = loadStats()
-
-  if (!deleted) {
-    return {
-      sessions,
-      stats: currentStats,
-      deleted: null,
+  let stats = loadStats()
+  let result: ReturnType<typeof deleteSession> = { sessions: [], deleted: null }
+  const saved = commitHistory(() => {
+    result = deleteSession(sessionId)
+    if (result.deleted) {
+      stats = decrementStatsForSession(stats, result.deleted)
+      saveStats(stats)
     }
-  }
-
-  const updatedStats = decrementStatsForSession(currentStats, deleted)
-  saveStats(updatedStats)
-
-  return {
-    sessions,
-    stats: updatedStats,
-    deleted,
-  }
+  })
+  return saved ? { ...result, stats } : { sessions: loadSessions(), stats: loadStats(), deleted: null }
 }
 
 /**
